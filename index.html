@@ -16,34 +16,44 @@
         <span class="brand-mark" aria-hidden="true">◈</span>
         <div>
           <h1 class="brand-title">Year-in-Review Analyst</h1>
-          <p class="brand-subtitle">Honest, evidence-tied reflection powered by Gemini</p>
+          <p class="brand-subtitle">Honest, evidence-tied reflection</p>
         </div>
       </div>
 
       <div class="header-controls">
-        <form id="api-key-form" class="api-key-box">
-          <label for="api-key-input" class="small muted">Gemini Key:</label>
-          <input
-            id="api-key-input"
-            type="password"
-            autocomplete="off"
-            placeholder="Paste AIza... key"
-            aria-describedby="api-key-status"
-          />
-          <button type="submit" id="save-key-btn" class="btn btn-secondary btn-sm">Save</button>
-          <button type="button" id="toggle-key-btn" class="btn btn-ghost btn-sm" aria-label="Show or hide API key">Show</button>
-          <span id="api-key-status" class="status-pill" aria-live="polite">No key</span>
-        </form>
+        <div id="mode-indicator" class="mode-badge hidden" role="status" aria-live="polite">
+          <span id="mode-badge-text">Demo mode: pre-computed example</span>
+          <button type="button" id="switch-live-btn" class="btn btn-ghost btn-xs">Try Live Mode</button>
+        </div>
+
+        <details class="key-disclosure" id="key-disclosure">
+          <summary class="btn btn-secondary btn-sm">Use my own API key</summary>
+          <form id="api-key-form" class="api-key-popover">
+            <label for="api-key-input" class="small muted">Gemini API Key (session only):</label>
+            <div class="row-gap">
+              <input
+                id="api-key-input"
+                type="password"
+                autocomplete="off"
+                placeholder="Paste AIza... key"
+                aria-describedby="api-key-status"
+              />
+              <button type="submit" id="save-key-btn" class="btn btn-primary btn-sm">Save</button>
+              <button type="button" id="toggle-key-btn" class="btn btn-ghost btn-sm" aria-label="Show or hide API key">Show</button>
+            </div>
+            <span id="api-key-status" class="status-pill" aria-live="polite">Using server proxy</span>
+          </form>
+        </details>
       </div>
     </div>
 
     <nav class="workflow-nav" aria-label="Workflow steps">
       <div class="container nav-steps" role="tablist">
-        <button type="button" class="nav-step active" data-step="ingest" role="tab" aria-selected="true">
-          <span class="step-num">1</span> Bring Your Year
+        <button type="button" class="nav-step active" data-step="ingest" role="tab" aria-selected="true" aria-current="step">
+          <span class="step-num">1</span> Data &amp; Privacy
         </button>
         <button type="button" class="nav-step" data-step="insights" role="tab" aria-selected="false">
-          <span class="step-num">2</span> Insights &amp; Evidence
+          <span class="step-num">2</span> Insights
         </button>
         <button type="button" class="nav-step" data-step="explore" role="tab" aria-selected="false">
           <span class="step-num">3</span> Ask &amp; Challenge
@@ -61,14 +71,14 @@
   <main id="main-content" class="container main-layout" tabindex="-1">
     <div id="global-banner" class="banner hidden" role="status" aria-live="polite"></div>
 
-    <!-- STEP 1: INGEST -->
+    <!-- STEP 1: DATA & PRIVACY -->
     <section id="panel-ingest" class="panel active" aria-labelledby="heading-ingest">
       <div class="panel-header">
         <div>
-          <h2 id="heading-ingest">1. Bring Your Year</h2>
+          <h2 id="heading-ingest">1. Data &amp; Privacy</h2>
           <p class="muted">
-            Upload journal notes, calendar exports (<code>.ics</code>), expense/activity CSVs, project logs, or retrospectives.
-            Mark any sensitive item <strong>Private</strong> to exclude it from your shareable story.
+            Bring journal notes, calendar exports (<code>.ics</code>), expense/activity CSVs, project logs, or retrospectives.
+            Mark any sensitive source <strong>Private</strong> to exclude it from your shareable story.
           </p>
         </div>
         <div class="sample-actions">
@@ -107,7 +117,7 @@
             </div>
             <div class="field">
               <label for="paste-content">Content</label>
-              <textarea id="paste-content" rows="5" placeholder="Paste entries, reflections, dates, or CSV rows..."></textarea>
+              <textarea id="paste-content" rows="4" placeholder="Paste entries, reflections, dates, or CSV rows..."></textarea>
             </div>
             <div class="row-between">
               <label class="checkbox-label">
@@ -126,7 +136,7 @@
           <div class="row-gap">
             <button type="button" id="clear-sources-btn" class="btn btn-ghost btn-sm" disabled>Clear All</button>
             <button type="button" id="analyze-btn" class="btn btn-primary" disabled>
-              Analyze My Year with Gemini
+              Analyze My Year
             </button>
           </div>
         </div>
@@ -139,17 +149,43 @@
     <section id="panel-insights" class="panel hidden" aria-labelledby="heading-insights">
       <div class="panel-header">
         <div>
-          <h2 id="heading-insights">2. Honest Insights &amp; Evidence</h2>
-          <p class="muted">Every pattern, turning point, and blind spot is tied to specific evidence—or an explicit admission when evidence is thin.</p>
+          <h2 id="heading-insights">2. Insights &amp; Evidence</h2>
+          <p class="muted">Every pattern, turning point, and blind spot is tied to verifiable source excerpts—or an explicit admission when evidence is thin.</p>
         </div>
         <div class="row-gap">
+          <span id="citation-verify-badge" class="status-pill hidden" aria-live="polite"></span>
           <button type="button" id="reanalyze-btn" class="btn btn-secondary">Re-run Analysis</button>
-          <button type="button" class="btn btn-primary nav-jump" data-step="explore">Ask &amp; Challenge →</button>
+          <button type="button" id="insights-next-btn" class="btn btn-primary nav-jump" data-step="explore">Ask &amp; Challenge →</button>
         </div>
       </div>
 
+      <!-- Deterministic Jan-Dec Coverage Strip -->
+      <div id="coverage-card" class="card coverage-card hidden">
+        <div class="row-between">
+          <h3>Jan–Dec Evidence Coverage</h3>
+          <span id="coverage-summary-text" class="muted small"></span>
+        </div>
+        <div id="coverage-strip" class="coverage-strip" aria-hidden="true"></div>
+        <table class="sr-only" aria-label="Monthly evidence coverage counts">
+          <thead>
+            <tr>
+              <th>Month</th>
+              <th>Dated Entries</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="coverage-table-body"></tbody>
+        </table>
+      </div>
+
+      <div id="insights-skeleton" class="card skeleton-card hidden" aria-hidden="true">
+        <div class="skeleton-line wide"></div>
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line short"></div>
+      </div>
+
       <div id="insights-empty" class="card empty-state">
-        <p>Add your year's sources in Step 1 and run <strong>Analyze My Year</strong> to see evidence-backed insights.</p>
+        <p>Load a sample or add your sources in Step 1, then click <strong>Analyze My Year</strong>.</p>
       </div>
 
       <div id="insights-content" class="hidden stack-lg">
@@ -185,10 +221,10 @@
     <section id="panel-explore" class="panel hidden" aria-labelledby="heading-explore">
       <div class="panel-header">
         <div>
-          <h2 id="heading-explore">3. Ask Anything &amp; Reshape Conclusions</h2>
-          <p class="muted">Interrogate your year or push back on any AI conclusion. Reshaping updates your insights, plan, and story.</p>
+          <h2 id="heading-explore">3. Ask &amp; Challenge</h2>
+          <p class="muted">Ask anything about your year or reshape any conclusion. Changes carry directly into your Plan and Story.</p>
         </div>
-        <button type="button" class="btn btn-primary nav-jump" data-step="plan">Generate Year-Ahead Plan →</button>
+        <button type="button" class="btn btn-primary nav-jump" data-step="plan">Year-Ahead Plan →</button>
       </div>
 
       <div class="explore-grid">
@@ -202,11 +238,11 @@
           <div id="chat-history" class="chat-history" aria-live="polite"></div>
 
           <form id="chat-form" class="chat-form">
-            <label for="chat-input" class="sr-only">Ask a question or challenge a conclusion</label>
+            <label for="chat-input" class="sr-only">Ask a question about your year</label>
             <input
               id="chat-input"
               type="text"
-              placeholder="Ask about your year or challenge a conclusion..."
+              placeholder="Ask about your year..."
               autocomplete="off"
             />
             <button type="submit" id="chat-send-btn" class="btn btn-primary">Send</button>
@@ -214,8 +250,8 @@
         </div>
 
         <div class="card reshape-card">
-          <h3>Reshape a Specific Conclusion</h3>
-          <p class="muted small">Select an insight and explain what the AI missed or how you see it differently.</p>
+          <h3>Reshape a Conclusion</h3>
+          <p class="muted small">You can also challenge any insight inline on Step 2 cards.</p>
           <form id="reshape-form" class="stack">
             <div class="field">
               <label for="reshape-select">Insight to Challenge</label>
@@ -225,9 +261,9 @@
             </div>
             <div class="field">
               <label for="reshape-note">Your Counter-Perspective / Context</label>
-              <textarea id="reshape-note" rows="4" placeholder="e.g., March wasn't work burnout—I was moving apartments, so the drop in output was intentional."></textarea>
+              <textarea id="reshape-note" rows="4" placeholder="e.g., March wasn't work burnout—I was moving apartments, so the dip was intentional."></textarea>
             </div>
-            <button type="submit" id="reshape-btn" class="btn btn-secondary">Reshape Conclusion with Gemini</button>
+            <button type="submit" id="reshape-btn" class="btn btn-secondary">Reshape Conclusion</button>
           </form>
           <div id="reshape-log" class="reshape-log"></div>
         </div>
@@ -238,17 +274,22 @@
     <section id="panel-plan" class="panel hidden" aria-labelledby="heading-plan">
       <div class="panel-header">
         <div>
-          <h2 id="heading-plan">4. Realistic Plan for the Year Ahead</h2>
-          <p class="muted">Grounded in your refined insights, energy patterns, and blind spots—not generic resolutions.</p>
+          <h2 id="heading-plan">4. Year-Ahead Plan</h2>
+          <p class="muted">Grounded in your refined insights, energy patterns, and blind spots.</p>
         </div>
         <div class="row-gap">
           <button type="button" id="generate-plan-btn" class="btn btn-primary">Generate / Refresh Plan</button>
-          <button type="button" class="btn btn-secondary nav-jump" data-step="story">Build Shareable Story →</button>
+          <button type="button" class="btn btn-secondary nav-jump" data-step="story">Shareable Story →</button>
         </div>
       </div>
 
+      <div id="plan-dirty-banner" class="banner warning hidden" role="status" aria-live="polite">
+        <span>Insights changed since this plan was generated.</span>
+        <button type="button" id="plan-dirty-refresh" class="btn btn-secondary btn-sm">Refresh Plan</button>
+      </div>
+
       <div id="plan-empty" class="card empty-state">
-        <p>Click <strong>Generate / Refresh Plan</strong> after analyzing your year to turn findings into a realistic plan.</p>
+        <p>Click <strong>Generate / Refresh Plan</strong> after analyzing your year.</p>
       </div>
 
       <div id="plan-content" class="hidden stack-lg">
@@ -287,8 +328,8 @@
     <section id="panel-story" class="panel hidden" aria-labelledby="heading-story">
       <div class="panel-header">
         <div>
-          <h2 id="heading-story">5. Shareable Year-in-Review Story</h2>
-          <p class="muted">A clean, honest narrative you can share with friends, mentors, or your team—with all Private items strictly excluded.</p>
+          <h2 id="heading-story">5. Shareable Story</h2>
+          <p class="muted">A clean narrative for friends, mentors, or your team—with all Private items strictly excluded.</p>
         </div>
         <div class="row-gap">
           <select id="story-tone" aria-label="Story tone">
@@ -300,18 +341,23 @@
         </div>
       </div>
 
-      <div id="privacy-audit-banner" class="banner info hidden" role="status" aria-live="polite"></div>
+      <div id="story-dirty-banner" class="banner warning hidden" role="status" aria-live="polite">
+        <span>Insights changed since this story was generated.</span>
+        <button type="button" id="story-dirty-refresh" class="btn btn-secondary btn-sm">Refresh Story</button>
+      </div>
+
+      <div id="privacy-audit-banner" class="banner success hidden" role="status" aria-live="polite"></div>
 
       <div id="story-empty" class="card empty-state">
         <p>Click <strong>Generate Story</strong> to create your privacy-filtered Year-in-Review narrative.</p>
       </div>
 
       <div id="story-content" class="hidden card stack">
-        <div class="row-between">
-          <h3 id="story-title">My Year in Review</h3>
+        <div class="row-between no-print">
+          <h3>Year-in-Review Story</h3>
           <div class="row-gap">
             <button type="button" id="copy-story-btn" class="btn btn-secondary btn-sm">Copy Markdown</button>
-            <button type="button" id="download-story-btn" class="btn btn-secondary btn-sm">Download .md</button>
+            <button type="button" id="print-story-btn" class="btn btn-secondary btn-sm">Print / Save PDF</button>
           </div>
         </div>
         <article id="story-body" class="story-body"></article>
@@ -319,9 +365,29 @@
     </section>
   </main>
 
+  <!-- Slide-over Evidence Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside
+    id="evidence-drawer"
+    class="evidence-drawer hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="drawer-title"
+  >
+    <div class="drawer-header">
+      <div>
+        <span class="metric-label">Source Evidence</span>
+        <h3 id="drawer-title">Source</h3>
+      </div>
+      <button type="button" id="drawer-close-btn" class="btn btn-secondary btn-sm" aria-label="Close evidence drawer">Close (Esc)</button>
+    </div>
+    <p id="drawer-status" class="small muted"></p>
+    <div id="drawer-excerpt" class="drawer-excerpt" tabindex="0"></div>
+  </aside>
+
   <footer class="site-footer" role="contentinfo">
     <div class="container row-between small muted">
-      <span>Year-in-Review Analyst · Gemini 2.5 Flash · Client-side session key &amp; deterministic privacy filter</span>
+      <span>Year-in-Review Analyst · Evidence-grounded &amp; privacy-first</span>
       <span>Built for PromptWars</span>
     </div>
   </footer>

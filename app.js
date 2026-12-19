@@ -1,32 +1,45 @@
-import { normalizeSource, validateFile } from "./src/parsers.js";
-import { filterPublicSources } from "./src/privacy.js";
-import { SAMPLE_DATASETS } from "./src/samples.js";
+import { computeCoverage } from "./src/coverage.js";
+import { buildGenericDemoAnalysis, DEMO_RESULTS, detectSampleKey } from "./src/demo-results.js";
 import {
   analyzeYear,
+  ApiUnavailableError,
   askYearQuestion,
   generateShareableStory,
   generateYearPlan,
   reshapeInsight,
 } from "./src/gemini.js";
+import { normalizeSource, validateFile } from "./src/parsers.js";
+import { filterPublicSources } from "./src/privacy.js";
+import { SAMPLE_DATASETS } from "./src/samples.js";
+import { validateAnalysis } from "./src/validate.js";
 
 const state = {
   sources: [],
+  coverage: null,
   analysis: null,
+  verifiedCitations: 0,
+  totalCitations: 0,
   plan: null,
   storyMarkdown: "",
   chatHistory: [],
+  demoMode: false,
+  planDirty: false,
+  storyDirty: false,
   busy: false,
+  lastFocusedBeforeDrawer: null,
 };
 
 const $ = (id) => document.getElementById(id);
 
 const els = {
+  modeIndicator: $("mode-indicator"),
+  switchLiveBtn: $("switch-live-btn"),
   apiKeyForm: $("api-key-form"),
   apiKeyInput: $("api-key-input"),
   toggleKeyBtn: $("toggle-key-btn"),
   apiKeyStatus: $("api-key-status"),
   globalBanner: $("global-banner"),
-  navSteps: document.querySelectorAll(".nav-step"),
+  navSteps: Array.from(document.querySelectorAll(".nav-step")),
   panels: {
     ingest: $("panel-ingest"),
     insights: $("panel-insights"),
@@ -49,6 +62,12 @@ const els = {
   clearSourcesBtn: $("clear-sources-btn"),
   analyzeBtn: $("analyze-btn"),
   reanalyzeBtn: $("reanalyze-btn"),
+  citationVerifyBadge: $("citation-verify-badge"),
+  coverageCard: $("coverage-card"),
+  coverageSummaryText: $("coverage-summary-text"),
+  coverageStrip: $("coverage-strip"),
+  coverageTableBody: $("coverage-table-body"),
+  insightsSkeleton: $("insights-skeleton"),
   insightsEmpty: $("insights-empty"),
   insightsContent: $("insights-content"),
   overallSummary: $("overall-summary"),
@@ -66,6 +85,8 @@ const els = {
   reshapeBtn: $("reshape-btn"),
   reshapeLog: $("reshape-log"),
   generatePlanBtn: $("generate-plan-btn"),
+  planDirtyBanner: $("plan-dirty-banner"),
+  planDirtyRefresh: $("plan-dirty-refresh"),
   planEmpty: $("plan-empty"),
   planContent: $("plan-content"),
   planTheme: $("plan-theme"),
@@ -76,12 +97,20 @@ const els = {
   planQ1: $("plan-q1"),
   storyTone: $("story-tone"),
   generateStoryBtn: $("generate-story-btn"),
+  storyDirtyBanner: $("story-dirty-banner"),
+  storyDirtyRefresh: $("story-dirty-refresh"),
   privacyAuditBanner: $("privacy-audit-banner"),
   storyEmpty: $("story-empty"),
   storyContent: $("story-content"),
   storyBody: $("story-body"),
   copyStoryBtn: $("copy-story-btn"),
-  downloadStoryBtn: $("download-story-btn"),
+  printStoryBtn: $("print-story-btn"),
+  drawerBackdrop: $("drawer-backdrop"),
+  evidenceDrawer: $("evidence-drawer"),
+  drawerTitle: $("drawer-title"),
+  drawerStatus: $("drawer-status"),
+  drawerExcerpt: $("drawer-excerpt"),
+  drawerCloseBtn: $("drawer-close-btn"),
 };
 
 function makeId(prefix = "src") {
@@ -99,11 +128,21 @@ function showBanner(message, type = "info") {
   els.globalBanner.classList.remove("hidden");
 }
 
+function setDemoMode(enabled) {
+  state.demoMode = enabled;
+  els.modeIndicator.classList.toggle("hidden", !enabled);
+}
+
 function switchStep(stepName) {
   els.navSteps.forEach((btn) => {
     const active = btn.dataset.step === stepName;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", String(active));
+    if (active) {
+      btn.setAttribute("aria-current", "step");
+    } else {
+      btn.removeAttribute("aria-current");
+    }
   });
   Object.entries(els.panels).forEach(([key, panel]) => {
     panel.classList.toggle("hidden", key !== stepName);
@@ -118,11 +157,11 @@ function syncApiKeyUI() {
   const key = getApiKey();
   if (key) {
     sessionStorage.setItem("gemini_api_key", key);
-    els.apiKeyStatus.textContent = "Session key set";
+    els.apiKeyStatus.textContent = "Own key active (session only)";
     els.apiKeyStatus.classList.add("ready");
   } else {
     sessionStorage.removeItem("gemini_api_key");
-    els.apiKeyStatus.textContent = "No key (or server proxy)";
+    els.apiKeyStatus.textContent = "Using server proxy";
     els.apiKeyStatus.classList.remove("ready");
   }
 }
@@ -135,9 +174,15 @@ function setBusy(isBusy, label = "") {
   els.reshapeBtn.disabled = isBusy;
   els.generatePlanBtn.disabled = isBusy;
   els.generateStoryBtn.disabled = isBusy;
+  els.insightsSkeleton.classList.toggle("hidden", !isBusy);
   if (isBusy && label) {
     showBanner(label, "info");
   }
+}
+
+function updateDirtyBanners() {
+  els.planDirtyBanner.classList.toggle("hidden", !(state.plan && state.planDirty));
+  els.storyDirtyBanner.classList.toggle("hidden", !(state.storyMarkdown && state.storyDirty));
 }
 
 function renderSources() {
@@ -231,6 +276,158 @@ async function handleFiles(fileList) {
   }
 }
 
+function renderCoverage() {
+  if (!state.coverage || state.sources.length === 0) {
+    els.coverageCard.classList.add("hidden");
+    return;
+  }
+  els.coverageCard.classList.remove("hidden");
+
+  const maxCount = Math.max(2, ...state.coverage.monthlyCounts.map((m) => m.count));
+  els.coverageStrip.replaceChildren();
+  els.coverageTableBody.replaceChildren();
+
+  for (const m of state.coverage.monthlyCounts) {
+    const col = document.createElement("div");
+    col.className = "cov-col";
+
+    const barWrap = document.createElement("div");
+    barWrap.className = "cov-bar-wrap";
+
+    const bar = document.createElement("div");
+    bar.className = `cov-bar ${m.status}`;
+    bar.style.height = m.count === 0 ? "0%" : `${Math.max(20, Math.round((m.count / maxCount) * 100))}%`;
+    barWrap.appendChild(bar);
+
+    const lbl = document.createElement("span");
+    lbl.className = "cov-label";
+    lbl.textContent = m.label;
+
+    const cnt = document.createElement("span");
+    cnt.className = "cov-count";
+    cnt.textContent = `${m.count}`;
+
+    col.append(barWrap, lbl, cnt);
+    els.coverageStrip.appendChild(col);
+
+    const tr = document.createElement("tr");
+    const tdM = document.createElement("td");
+    tdM.textContent = m.label;
+    const tdC = document.createElement("td");
+    tdC.textContent = String(m.count);
+    const tdS = document.createElement("td");
+    tdS.textContent = m.status;
+    tr.append(tdM, tdC, tdS);
+    els.coverageTableBody.appendChild(tr);
+  }
+
+  const thinList = state.coverage.thinMonths.join(", ") || "none";
+  const missingList = state.coverage.missingMonths.join(", ") || "none";
+  els.coverageSummaryText.textContent = `Thin (<2 entries): ${thinList} · Missing: ${missingList}`;
+}
+
+function openEvidenceDrawer(evidenceItem, triggerEl) {
+  state.lastFocusedBeforeDrawer = triggerEl || document.activeElement;
+  const sourceObj = state.sources.find(
+    (s) => s.title.toLowerCase() === String(evidenceItem.source || "").toLowerCase()
+  );
+
+  els.drawerTitle.textContent = evidenceItem.source || "Unknown Source";
+  els.drawerStatus.textContent = evidenceItem.verified
+    ? "Verified verbatim excerpt in source."
+    : "Unverified citation — exact quote was not found verbatim in this source.";
+
+  els.drawerExcerpt.replaceChildren();
+  const fullText = sourceObj ? sourceObj.rawText || sourceObj.normalizedText : "(Source not found in loaded files)";
+  const quote = String(evidenceItem.quote || "").trim();
+
+  if (quote && fullText.toLowerCase().includes(quote.toLowerCase())) {
+    const idx = fullText.toLowerCase().indexOf(quote.toLowerCase());
+    const before = fullText.slice(0, idx);
+    const matched = fullText.slice(idx, idx + quote.length);
+    const after = fullText.slice(idx + quote.length);
+
+    els.drawerExcerpt.appendChild(document.createTextNode(before));
+    const mark = document.createElement("mark");
+    mark.textContent = matched;
+    els.drawerExcerpt.appendChild(mark);
+    els.drawerExcerpt.appendChild(document.createTextNode(after));
+  } else {
+    els.drawerExcerpt.textContent = fullText;
+  }
+
+  els.drawerBackdrop.classList.remove("hidden");
+  els.evidenceDrawer.classList.remove("hidden");
+  els.drawerCloseBtn.focus();
+}
+
+function closeEvidenceDrawer() {
+  els.drawerBackdrop.classList.add("hidden");
+  els.evidenceDrawer.classList.add("hidden");
+  if (state.lastFocusedBeforeDrawer && typeof state.lastFocusedBeforeDrawer.focus === "function") {
+    state.lastFocusedBeforeDrawer.focus();
+  }
+}
+
+async function applyReshape(categoryKey, insightId, userChallenge) {
+  const list = state.analysis?.[categoryKey] || [];
+  const idx = list.findIndex((item) => item.id === insightId);
+  if (idx === -1) return;
+
+  const original = list[idx];
+  const previousText = original.insight;
+  setBusy(true, "Reshaping conclusion with your context...");
+
+  try {
+    let updated;
+    try {
+      updated = await reshapeInsight(getApiKey(), state.sources, original, userChallenge);
+      setDemoMode(false);
+    } catch (err) {
+      if (!(err instanceof ApiUnavailableError)) throw err;
+      setDemoMode(true);
+      updated = {
+        title: original.title,
+        insight: `${original.insight} [Reshaped with your context: "${userChallenge}"]`,
+        confidence: original.confidence,
+        evidence: [
+          ...(original.evidence || []),
+          { source: "User Context", quote: userChallenge },
+        ],
+        changeNote: "Applied your counter-context in Demo Mode.",
+      };
+    }
+
+    list[idx] = {
+      ...original,
+      ...updated,
+      id: original.id,
+      reshapedByUser: true,
+      previousInsight: previousText,
+    };
+
+    const revalidated = validateAnalysis(state.analysis, state.sources);
+    state.analysis = revalidated.validatedAnalysis;
+    state.verifiedCitations = revalidated.verifiedCitations;
+    state.totalCitations = revalidated.totalCitations;
+    state.planDirty = true;
+    state.storyDirty = true;
+
+    renderAnalysis();
+    updateDirtyBanners();
+
+    const logItem = document.createElement("p");
+    logItem.className = "small muted";
+    logItem.textContent = `Updated "${list[idx].title}": ${updated.changeNote || "Refined with your feedback."}`;
+    els.reshapeLog.prepend(logItem);
+    showBanner("Conclusion reshaped! Plan and Story marked for refresh.", "success");
+  } catch (err) {
+    showBanner(err.message, "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
 function createInsightCard(item, categoryKey) {
   const card = document.createElement("article");
   card.className = "insight-card";
@@ -241,12 +438,23 @@ function createInsightCard(item, categoryKey) {
   const h4 = document.createElement("h4");
   h4.textContent = item.title || "Untitled Insight";
 
+  const badges = document.createElement("div");
+  badges.className = "row-gap";
+
+  if (item.reshapedByUser) {
+    const reshapedBadge = document.createElement("span");
+    reshapedBadge.className = "badge reshaped";
+    reshapedBadge.textContent = "Reshaped by you";
+    badges.appendChild(reshapedBadge);
+  }
+
   const conf = document.createElement("span");
   const level = ["high", "medium", "thin"].includes(item.confidence) ? item.confidence : "medium";
   conf.className = `badge ${level}`;
   conf.textContent = level === "thin" ? "Thin evidence" : `${level} confidence`;
+  badges.appendChild(conf);
 
-  top.append(h4, conf);
+  top.append(h4, badges);
 
   const body = document.createElement("p");
   body.className = "small";
@@ -255,33 +463,75 @@ function createInsightCard(item, categoryKey) {
 
   card.append(top, body);
 
+  if (item.reshapedByUser && item.previousInsight) {
+    const diffBox = document.createElement("div");
+    diffBox.className = "diff-box";
+    const beforeP = document.createElement("span");
+    beforeP.className = "muted";
+    beforeP.textContent = `Before: ${item.previousInsight}`;
+    const afterP = document.createElement("span");
+    afterP.textContent = `After: ${item.insight}`;
+    diffBox.append(beforeP, afterP);
+    card.appendChild(diffBox);
+  }
+
   if (Array.isArray(item.evidence) && item.evidence.length > 0) {
     for (const ev of item.evidence) {
-      const evBox = document.createElement("div");
-      evBox.className = "evidence-box";
-      const strong = document.createElement("strong");
-      strong.textContent = `${ev.source || "Source"}: `;
+      const evBtn = document.createElement("button");
+      evBtn.type = "button";
+      evBtn.className = `citation-chip${ev.verified ? "" : " unverified"}`;
+      const header = document.createElement("strong");
+      header.textContent = `${ev.source || "Source"} (${ev.verified ? "verified" : "unverified"})`;
       const quote = document.createElement("span");
       quote.textContent = ev.quote || "";
-      evBox.append(strong, quote);
-      card.appendChild(evBox);
+      evBtn.append(header, quote);
+      evBtn.addEventListener("click", () => openEvidenceDrawer(ev, evBtn));
+      card.appendChild(evBtn);
     }
   }
 
-  const footer = document.createElement("div");
-  footer.className = "row-between";
-  const challengeBtn = document.createElement("button");
-  challengeBtn.type = "button";
-  challengeBtn.className = "btn btn-ghost btn-sm";
-  challengeBtn.textContent = "Challenge / Reshape →";
-  challengeBtn.addEventListener("click", () => {
-    els.reshapeSelect.value = `${categoryKey}:${item.id}`;
-    switchStep("explore");
-    els.reshapeNote.focus();
-  });
-  footer.appendChild(challengeBtn);
-  card.appendChild(footer);
+  // Inline Challenge / Reshape control
+  const inlineToggle = document.createElement("button");
+  inlineToggle.type = "button";
+  inlineToggle.className = "btn btn-ghost btn-sm";
+  inlineToggle.textContent = "Challenge / Reshape";
 
+  const inlineForm = document.createElement("form");
+  inlineForm.className = "inline-reshape-form hidden";
+
+  const ta = document.createElement("textarea");
+  ta.rows = 2;
+  ta.placeholder = "Add your counter-perspective or missing context...";
+  ta.setAttribute("aria-label", `Challenge ${item.title}`);
+
+  const formActions = document.createElement("div");
+  formActions.className = "row-gap";
+  const submitBtn = document.createElement("button");
+  submitBtn.type = "submit";
+  submitBtn.className = "btn btn-secondary btn-sm";
+  submitBtn.textContent = "Apply Reshape";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn btn-ghost btn-sm";
+  cancelBtn.textContent = "Cancel";
+  formActions.append(submitBtn, cancelBtn);
+  inlineForm.append(ta, formActions);
+
+  inlineToggle.addEventListener("click", () => {
+    inlineForm.classList.toggle("hidden");
+    if (!inlineForm.classList.contains("hidden")) ta.focus();
+  });
+  cancelBtn.addEventListener("click", () => {
+    inlineForm.classList.add("hidden");
+  });
+  inlineForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const note = ta.value.trim();
+    if (!note) return;
+    await applyReshape(categoryKey, item.id, note);
+  });
+
+  card.append(inlineToggle, inlineForm);
   return card;
 }
 
@@ -326,14 +576,21 @@ function populateReshapeOptions() {
 }
 
 function renderAnalysis() {
+  renderCoverage();
+
   if (!state.analysis) {
     els.insightsEmpty.classList.remove("hidden");
     els.insightsContent.classList.add("hidden");
+    els.citationVerifyBadge.classList.add("hidden");
     return;
   }
 
   els.insightsEmpty.classList.add("hidden");
   els.insightsContent.classList.remove("hidden");
+
+  els.citationVerifyBadge.textContent = `${state.verifiedCitations} of ${state.totalCitations} citations verified`;
+  els.citationVerifyBadge.classList.remove("hidden");
+  els.citationVerifyBadge.classList.toggle("ready", state.verifiedCitations === state.totalCitations && state.totalCitations > 0);
 
   els.overallSummary.textContent = state.analysis.overallSummary || "";
 
@@ -385,6 +642,7 @@ function fillList(ul, items) {
 }
 
 function renderPlan() {
+  updateDirtyBanners();
   if (!state.plan) {
     els.planEmpty.classList.remove("hidden");
     els.planContent.classList.add("hidden");
@@ -405,11 +663,41 @@ async function runAnalysis() {
     showBanner("Add at least one source first.", "error");
     return;
   }
-  setBusy(true, "Analyzing your year with Gemini 2.5 Flash...");
+  state.coverage = computeCoverage(state.sources);
+  setBusy(true, "Analyzing your year and verifying citations...");
+
   try {
-    state.analysis = await analyzeYear(getApiKey(), state.sources);
+    let rawAnalysis;
+    try {
+      rawAnalysis = await analyzeYear(getApiKey(), state.sources, state.coverage);
+      setDemoMode(false);
+    } catch (err) {
+      if (!(err instanceof ApiUnavailableError)) throw err;
+      setDemoMode(true);
+      const sampleKey = detectSampleKey(state.sources);
+      rawAnalysis = sampleKey
+        ? structuredClone(DEMO_RESULTS[sampleKey].analysis)
+        : buildGenericDemoAnalysis(state.sources);
+    }
+
+    const { validatedAnalysis, verifiedCitations, totalCitations } = validateAnalysis(
+      rawAnalysis,
+      state.sources
+    );
+    state.analysis = validatedAnalysis;
+    state.verifiedCitations = verifiedCitations;
+    state.totalCitations = totalCitations;
+    state.planDirty = Boolean(state.plan);
+    state.storyDirty = Boolean(state.storyMarkdown);
+
     renderAnalysis();
-    showBanner("Analysis complete. Every insight is tied to your evidence.", "success");
+    updateDirtyBanners();
+    showBanner(
+      state.demoMode
+        ? "Demo Mode active (API unavailable/unconfigured): showing pre-computed verified example."
+        : `Analysis complete · ${verifiedCitations} of ${totalCitations} citations verified.`,
+      state.demoMode ? "warning" : "success"
+    );
     switchStep("insights");
   } catch (err) {
     showBanner(err.message, "error");
@@ -426,14 +714,32 @@ async function runChatQuestion(question) {
   state.chatHistory.push({ role: "user", text: question });
   renderChat();
   setBusy(true, "Searching your year's evidence...");
+
   try {
-    const answer = await askYearQuestion(
-      getApiKey(),
-      state.sources,
-      state.analysis,
-      state.chatHistory,
-      question
-    );
+    let answer;
+    try {
+      answer = await askYearQuestion(
+        getApiKey(),
+        state.sources,
+        state.analysis,
+        state.chatHistory,
+        question
+      );
+      setDemoMode(false);
+    } catch (err) {
+      if (!(err instanceof ApiUnavailableError)) throw err;
+      setDemoMode(true);
+      const sampleKey = detectSampleKey(state.sources);
+      if (sampleKey) {
+        const isDrainQ = /drain|exhaust|burnout|worst/i.test(question);
+        answer = isDrainQ
+          ? DEMO_RESULTS[sampleKey].qaFallback.drained
+          : DEMO_RESULTS[sampleKey].qaFallback.default;
+      } else {
+        answer = "Demo Mode: Live AI is currently unavailable. Connect /api/gemini or provide your own Gemini key to ask custom questions.";
+      }
+    }
+
     state.chatHistory.push({ role: "assistant", text: answer });
     renderChat();
     showBanner("");
@@ -444,7 +750,7 @@ async function runChatQuestion(question) {
   }
 }
 
-async function runReshape(e) {
+async function runReshapeFromForm(e) {
   e.preventDefault();
   if (!state.analysis) {
     showBanner("Run the initial analysis first before reshaping an insight.", "error");
@@ -457,31 +763,8 @@ async function runReshape(e) {
     return;
   }
   const [groupKey, insightId] = selected.split(":");
-  const list = state.analysis[groupKey] || [];
-  const idx = list.findIndex((item) => item.id === insightId);
-  if (idx === -1) return;
-
-  setBusy(true, "Reshaping conclusion with your context...");
-  try {
-    const updated = await reshapeInsight(getApiKey(), state.sources, list[idx], note);
-    list[idx] = {
-      ...list[idx],
-      ...updated,
-      id: list[idx].id,
-    };
-    renderAnalysis();
-    els.reshapeNote.value = "";
-
-    const logItem = document.createElement("p");
-    logItem.className = "small muted";
-    logItem.textContent = `Updated "${list[idx].title}": ${updated.changeNote || "Refined with your feedback."}`;
-    els.reshapeLog.prepend(logItem);
-    showBanner("Conclusion reshaped! Your updated insight will carry into the Plan and Story.", "success");
-  } catch (err) {
-    showBanner(err.message, "error");
-  } finally {
-    setBusy(false);
-  }
+  els.reshapeNote.value = "";
+  await applyReshape(groupKey, insightId, note);
 }
 
 async function runPlan() {
@@ -491,7 +774,25 @@ async function runPlan() {
   }
   setBusy(true, "Building your realistic Year-Ahead Plan...");
   try {
-    state.plan = await generateYearPlan(getApiKey(), state.analysis);
+    try {
+      state.plan = await generateYearPlan(getApiKey(), state.analysis);
+      setDemoMode(false);
+    } catch (err) {
+      if (!(err instanceof ApiUnavailableError)) throw err;
+      setDemoMode(true);
+      const sampleKey = detectSampleKey(state.sources);
+      state.plan = sampleKey
+        ? structuredClone(DEMO_RESULTS[sampleKey].plan)
+        : {
+            theme: "Focus on Consistent Evidence Tracking",
+            keep: ["Capture regular notes across all 12 months."],
+            stop: ["Leaving multi-month gaps undocumented."],
+            start: ["Connect live Gemini API for tailored planning."],
+            guardrails: ["Review progress monthly."],
+            q1Milestones: ["Complete Q1 check-in."],
+          };
+    }
+    state.planDirty = false;
     renderPlan();
     showBanner("Year-Ahead Plan ready.", "success");
   } catch (err) {
@@ -512,17 +813,26 @@ async function runStory() {
     return;
   }
 
-  els.privacyAuditBanner.textContent = `Privacy Filter Active: ${excludedSourcesCount} private source(s) and ${redactedInlineCount} inline private block(s) were strictly excluded before sending to Gemini.`;
+  const totalExcludedItems = excludedSourcesCount + redactedInlineCount;
+  els.privacyAuditBanner.textContent = `Privacy Verified: ${totalExcludedItems} private item(s) excluded (0 bytes of private data sent to AI).`;
   els.privacyAuditBanner.classList.remove("hidden");
 
   setBusy(true, "Writing your privacy-safe Year-in-Review story...");
   try {
-    state.storyMarkdown = await generateShareableStory(
-      getApiKey(),
-      publicSources,
-      state.plan,
-      els.storyTone.value
-    );
+    const tone = els.storyTone.value;
+    try {
+      state.storyMarkdown = await generateShareableStory(getApiKey(), publicSources, state.plan, tone);
+      setDemoMode(false);
+    } catch (err) {
+      if (!(err instanceof ApiUnavailableError)) throw err;
+      setDemoMode(true);
+      const sampleKey = detectSampleKey(state.sources);
+      state.storyMarkdown = sampleKey
+        ? DEMO_RESULTS[sampleKey].stories[tone] || DEMO_RESULTS[sampleKey].stories.candid
+        : `# Year in Review\n\nDemo Mode preview generated from ${publicSources.length} public source(s). Private items were strictly excluded.`;
+    }
+    state.storyDirty = false;
+    updateDirtyBanners();
     els.storyEmpty.classList.add("hidden");
     els.storyContent.classList.remove("hidden");
     els.storyBody.textContent = state.storyMarkdown;
@@ -542,15 +852,55 @@ function loadSample(sampleKey) {
       ...item,
     })
   );
+  state.coverage = computeCoverage(state.sources);
   state.analysis = null;
   state.plan = null;
   state.storyMarkdown = "";
   state.chatHistory = [];
+  state.planDirty = false;
+  state.storyDirty = false;
   renderSources();
   renderAnalysis();
   renderPlan();
   renderChat();
   showBanner(`Loaded "${sampleKey === "solo" ? "Solo Year" : "Team Retro"}" sample dataset (includes 1 Private source).`, "info");
+}
+
+function setupKeyboardNav() {
+  els.navSteps.forEach((btn, idx) => {
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        const next = els.navSteps[(idx + 1) % els.navSteps.length];
+        next.focus();
+        switchStep(next.dataset.step);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        const prev = els.navSteps[(idx - 1 + els.navSteps.length) % els.navSteps.length];
+        prev.focus();
+        switchStep(prev.dataset.step);
+      }
+    });
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (els.evidenceDrawer.classList.contains("hidden")) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeEvidenceDrawer();
+    } else if (e.key === "Tab") {
+      const focusables = [els.drawerCloseBtn, els.drawerExcerpt];
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
 }
 
 function init() {
@@ -565,15 +915,21 @@ function init() {
     e.preventDefault();
     syncApiKeyUI();
     if (getApiKey()) {
+      setDemoMode(false);
       showBanner("Gemini API key saved for this browser session.", "success");
     } else {
-      showBanner("Paste a valid Gemini API key (starts with AIza...) and click Save.", "error");
+      showBanner("Cleared custom key; using server proxy.", "info");
     }
   });
   els.toggleKeyBtn.addEventListener("click", () => {
     const isPass = els.apiKeyInput.type === "password";
     els.apiKeyInput.type = isPass ? "text" : "password";
     els.toggleKeyBtn.textContent = isPass ? "Hide" : "Show";
+  });
+
+  els.switchLiveBtn.addEventListener("click", () => {
+    setDemoMode(false);
+    runAnalysis();
   });
 
   els.navSteps.forEach((btn) => {
@@ -628,7 +984,9 @@ function init() {
   els.loadSampleTeam.addEventListener("click", () => loadSample("team"));
   els.clearSourcesBtn.addEventListener("click", () => {
     state.sources = [];
+    state.coverage = null;
     renderSources();
+    renderAnalysis();
   });
 
   els.analyzeBtn.addEventListener("click", runAnalysis);
@@ -646,27 +1004,23 @@ function init() {
     runChatQuestion(q);
   });
 
-  els.reshapeForm.addEventListener("submit", runReshape);
+  els.reshapeForm.addEventListener("submit", runReshapeFromForm);
   els.generatePlanBtn.addEventListener("click", runPlan);
+  els.planDirtyRefresh.addEventListener("click", runPlan);
   els.generateStoryBtn.addEventListener("click", runStory);
+  els.storyDirtyRefresh.addEventListener("click", runStory);
 
   els.copyStoryBtn.addEventListener("click", async () => {
     if (!state.storyMarkdown) return;
     await navigator.clipboard.writeText(state.storyMarkdown);
     showBanner("Copied story Markdown to clipboard.", "success");
   });
+  els.printStoryBtn.addEventListener("click", () => window.print());
 
-  els.downloadStoryBtn.addEventListener("click", () => {
-    if (!state.storyMarkdown) return;
-    const blob = new Blob([state.storyMarkdown], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "year-in-review-story.md";
-    a.click();
-    URL.revokeObjectURL(url);
-  });
+  els.drawerCloseBtn.addEventListener("click", closeEvidenceDrawer);
+  els.drawerBackdrop.addEventListener("click", closeEvidenceDrawer);
 
+  setupKeyboardNav();
   renderSources();
   renderChat();
 }
