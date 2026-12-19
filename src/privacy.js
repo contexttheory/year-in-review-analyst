@@ -13,10 +13,16 @@ const INLINE_PRIVATE_BLOCK = /\[PRIVATE\][\s\S]*?\[\/PRIVATE\]/gi;
  */
 export function redactInlinePrivate(text) {
   let redactedCount = 0;
-  let cleanText = text.replace(INLINE_PRIVATE_BLOCK, () => {
+  let cleanText = String(text || "").replace(INLINE_PRIVATE_BLOCK, () => {
     redactedCount += 1;
     return "";
   });
+
+  // Also redact any unclosed [PRIVATE] tag to end of text for fail-closed safety
+  if (/\[PRIVATE\]/i.test(cleanText)) {
+    cleanText = cleanText.replace(/\[PRIVATE\][\s\S]*/i, "");
+    redactedCount += 1;
+  }
 
   const keptLines = [];
   for (const line of cleanText.split(/\r?\n/)) {
