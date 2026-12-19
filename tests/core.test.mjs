@@ -165,3 +165,55 @@ test("(e) end-to-end state flow: load demo -> facts -> challenge diff -> plan st
   assert.doesNotMatch(storyPrompt, /\$145k day job salary/);
   assert.doesNotMatch(storyPrompt, /credit card bill/);
 });
+
+test("(f) verifyQuotes: curly quotes, double spaces, markdown formatting, and ellipses verify cleanly", () => {
+  const records = [
+    {
+      id: "r1",
+      source: "journal.md",
+      date: "2026-04-09",
+      month: "Apr",
+      text: "Apr 09: **Cut scope** in half and talked to \"5 real users\" today.",
+    },
+  ];
+
+  const candidates = [
+    {
+      record_id: "r1",
+      exact_quote: "> Cut scope in   half and talked to \u201C5 real users\u201D…",
+      why_it_matters: "Scope discipline",
+    },
+  ];
+
+  const { verifiedEvidence, verifiedCount } = verifyQuotes(candidates, records);
+  assert.equal(verifiedCount, 1);
+  assert.equal(verifiedEvidence[0].matchType, "verbatim");
+});
+
+test("(g) smart chunking: 500K+ char input produces Analyzed X of Y notice with zero silent truncation", () => {
+  const bigLine = "2026-05-10: Worked on product launch and customer interviews. ";
+  const hugeText = Array.from({ length: 8500 }, (_, i) => `2026-05-10: Entry ${i} ${bigLine}`).join("\n");
+  assert.ok(hugeText.length > 500_000);
+
+  const src = normalizeSource({ id: "big1", title: "huge-log.md", type: "journal", rawText: hugeText });
+  const facts = buildFactsTable([src]);
+  assert.equal(facts.records.length, 8500);
+  assert.equal(facts.budgetInfo.wasBudgeted, true);
+  assert.match(facts.budgetInfo.chunkingNotice, /^Analyzed \d+ of 8,500 records/);
+});
+
+test("(h) undated document: <20% dated records triggers input-fit notice", () => {
+  const docText = [
+    "# Architecture Overview",
+    "The system uses a modular client-side pipeline.",
+    "Components communicate via pure functions.",
+    "There are no external runtime dependencies.",
+    "Security headers are enforced at the edge.",
+    "Testing covers parsers and privacy filters.",
+  ].join("\n");
+
+  const src = normalizeSource({ id: "doc1", title: "architecture.md", type: "journal", rawText: docText });
+  const facts = buildFactsTable([src]);
+  assert.equal(facts.isUndatedDocument, true);
+  assert.match(facts.undatedNotice, /Switching to section-based analysis/);
+});

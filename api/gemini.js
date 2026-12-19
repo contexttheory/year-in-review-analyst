@@ -240,6 +240,7 @@ export default async function handler(req, res) {
     let lastAbort = false;
     let modelUsed = MODEL_CHAIN[0];
     let usedFallback = false;
+    const fallbackReasons = [];
 
     for (let i = 0; i < MODEL_CHAIN.length; i += 1) {
       const model = MODEL_CHAIN[i];
@@ -259,10 +260,12 @@ export default async function handler(req, res) {
           signal: attemptController.signal,
         });
         if (upstream.status !== 404 && upstream.status !== 429) break;
+        fallbackReasons.push(`${model} returned HTTP ${upstream.status}`);
       } catch (err) {
         if (err?.name === "AbortError") {
           lastAbort = true;
           upstream = null;
+          fallbackReasons.push(`${model} timed out`);
           continue;
         }
         throw err;
@@ -300,7 +303,8 @@ export default async function handler(req, res) {
     }
 
     const data = await upstream.json();
-    return sendJson(res, 200, { ...data, modelUsed, usedFallback });
+    const fallbackReason = usedFallback ? fallbackReasons.join("; ") : "";
+    return sendJson(res, 200, { ...data, modelUsed, usedFallback, fallbackReason });
   } catch (err) {
     if (err?.name === "AbortError") {
       return sendJson(res, 504, { error: "Upstream AI request timed out." });

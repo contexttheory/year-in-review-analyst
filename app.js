@@ -40,6 +40,7 @@ const els = {
   toggleKeyBtn: $("toggle-key-btn"),
   apiKeyStatus: $("api-key-status"),
   globalBanner: $("global-banner"),
+  inputFitBanner: $("input-fit-banner"),
   pipelineProgress: $("pipeline-progress"),
   pipelineSteps: Array.from(document.querySelectorAll(".p-step")),
   navSteps: Array.from(document.querySelectorAll(".nav-step")),
@@ -62,6 +63,8 @@ const els = {
   sourceCount: $("source-count"),
   privacySummary: $("privacy-summary"),
   sourceList: $("source-list"),
+  chunkingNoticeStep1: $("chunking-notice-step1"),
+  chunkingNoticeStep2: $("chunking-notice-step2"),
   clearSourcesBtn: $("clear-sources-btn"),
   analyzeBtn: $("analyze-btn"),
   reanalyzeBtn: $("reanalyze-btn"),
@@ -133,14 +136,20 @@ function showBanner(message, type = "info") {
   els.globalBanner.classList.remove("hidden");
 }
 
-function setModelStatus(modelUsed, usedFallback) {
+function setModelStatus(modelUsed, usedFallback, fallbackReason = "") {
   if (!modelUsed) {
     els.modelStatusPill.classList.add("hidden");
+    els.modelStatusPill.removeAttribute("title");
     return;
   }
   els.modelStatusPill.textContent = usedFallback
     ? `Fallback model: ${modelUsed}`
     : `Model: ${modelUsed}`;
+  if (usedFallback && fallbackReason) {
+    els.modelStatusPill.title = `Fallback reason: ${fallbackReason}`;
+  } else {
+    els.modelStatusPill.removeAttribute("title");
+  }
   els.modelStatusPill.classList.remove("hidden");
 }
 
@@ -289,6 +298,34 @@ function renderSources() {
     els.sourceList.appendChild(li);
   }
   renderPrivacyReport();
+  renderInputNotices();
+}
+
+function renderInputNotices() {
+  if (state.sources.length === 0) {
+    els.inputFitBanner.classList.add("hidden");
+    els.chunkingNoticeStep1.classList.add("hidden");
+    els.chunkingNoticeStep2.classList.add("hidden");
+    return;
+  }
+  const facts = state.facts || buildFactsTable(state.sources);
+  if (facts.isUndatedDocument && facts.undatedNotice) {
+    els.inputFitBanner.textContent = facts.undatedNotice;
+    els.inputFitBanner.classList.remove("hidden");
+  } else {
+    els.inputFitBanner.classList.add("hidden");
+  }
+
+  const chunkMsg = facts.budgetInfo?.wasBudgeted ? facts.budgetInfo.chunkingNotice : "";
+  if (chunkMsg) {
+    els.chunkingNoticeStep1.textContent = chunkMsg;
+    els.chunkingNoticeStep1.classList.remove("hidden");
+    els.chunkingNoticeStep2.textContent = chunkMsg;
+    els.chunkingNoticeStep2.classList.remove("hidden");
+  } else {
+    els.chunkingNoticeStep1.classList.add("hidden");
+    els.chunkingNoticeStep2.classList.add("hidden");
+  }
 }
 
 function addSource(input) {
@@ -614,12 +651,25 @@ function createInsightCard(item, categoryKey) {
   }
 
   if (Array.isArray(item.evidence) && item.evidence.length > 0) {
+    const verifiedOnCard = item.evidence.filter((e) => e.verified).length;
+    const cardCountBadge = document.createElement("span");
+    cardCountBadge.className = "muted small";
+    cardCountBadge.style.fontFamily = "var(--font-mono)";
+    cardCountBadge.textContent = `${verifiedOnCard}/${item.evidence.length} quotes verified`;
+    card.appendChild(cardCountBadge);
+
     for (const ev of item.evidence) {
       const evBtn = document.createElement("button");
       evBtn.type = "button";
-      evBtn.className = `citation-chip${ev.verified ? "" : " unverified"}`;
+      const matchClass = !ev.verified ? " unverified" : ev.matchType === "approximate" ? " approximate" : "";
+      evBtn.className = `citation-chip${matchClass}`;
+      const matchLabel = !ev.verified
+        ? "Unverified"
+        : ev.matchType === "approximate"
+          ? "Approximate match"
+          : "Verbatim";
       const header = document.createElement("strong");
-      header.textContent = `Open evidence · ${ev.source || "Source"}${ev.date ? ` (${ev.date})` : ""}`;
+      header.textContent = `Open evidence · ${matchLabel} · ${ev.source || "Source"}${ev.date ? ` (${ev.date})` : ""}`;
       const quote = document.createElement("span");
       quote.textContent = ev.quote || "";
       evBtn.append(header, quote);
@@ -849,13 +899,13 @@ async function runAnalysis() {
       const pipelineRes = await runVerifiedPipeline(getApiKey(), state.facts, setPipelineStage);
       rawAnalysis = pipelineRes.analysis;
       quoteStats = pipelineRes.quoteStats;
-      setModelStatus(pipelineRes.modelUsed, pipelineRes.usedFallback);
+      setModelStatus(pipelineRes.modelUsed, pipelineRes.usedFallback, pipelineRes.fallbackReason);
       setDemoMode(false);
     } catch (err) {
       if (!(err instanceof ApiUnavailableError)) throw err;
       fallbackReason = err.message;
       setDemoMode(true);
-      setModelStatus(null, false);
+      setModelStatus(null, false, "");
       const sampleKey = detectSampleKey(state.sources);
       rawAnalysis = sampleKey
         ? structuredClone(DEMO_RESULTS[sampleKey].analysis)
@@ -871,14 +921,38 @@ async function runAnalysis() {
     state.planDirty = Boolean(state.plan);
     state.storyDirty = Boolean(state.storyMarkdown);
 
+    const ratio = state.quoteStats.totalCount > 0
+      ? state.quoteStats.verifiedCount / state.quoteStats.totalCount
+      : 0;
+    const isLowVerification = ratio < 0.7;
+    if (isLowVerification && !state.demoMode) {
+      for (const key of ["patterns", "turningPoints", "blindSpots"]) {
+        for (const item of state.analysis[key] || []) {
+          item.confidence = "thin";
+        }
+      }
+    }
+
     renderAnalysis();
     updateDirtyBanners();
-    showBanner(
-      state.demoMode
-        ? `Demo Mode active (${fallbackReason || "API unavailable"}): showing pre-computed verified example.`
-        : `Analysis complete · ${state.quoteStats.verifiedCount}/${state.quoteStats.totalCount} quotes verified.`,
-      state.demoMode ? "warning" : "success"
-    );
+    renderInputNotices();
+
+    if (state.demoMode) {
+      showBanner(
+        `Demo Mode active (${fallbackReason || "API unavailable"}): showing pre-computed verified example.`,
+        "warning"
+      );
+    } else if (isLowVerification) {
+      showBanner(
+        `Low verification (${state.quoteStats.verifiedCount}/${state.quoteStats.totalCount}) — Insights marked Tentative.`,
+        "warning"
+      );
+    } else {
+      showBanner(
+        `Analysis complete · ${state.quoteStats.verifiedCount}/${state.quoteStats.totalCount} quotes verified.`,
+        "success"
+      );
+    }
     switchStep("insights");
   } catch (err) {
     showBanner(err.message, "error");

@@ -1,7 +1,7 @@
 /**
- * Stage A — Deterministic Facts Table (pure JS, zero AI, zero DOM).
- * Normalizes multi-format sources into individual records and computes
- * monthly metrics, anomalies, keyword signals, and parse summaries.
+ * Stage A — Deterministic Facts Table, Smart Chunking & Input-Fit Check (pure JS, zero AI, zero DOM).
+ * Normalizes multi-format sources into individual records without silent truncation,
+ * ranks records for budget-bounded LLM payloads, and detects undated documents.
  */
 
 import { extractMonthsFromLine } from "./coverage.js";
@@ -60,9 +60,25 @@ function median(numbers) {
   return valid.length % 2 === 0 ? (valid[mid - 1] + valid[mid]) / 2 : valid[mid];
 }
 
+function splitLargeTextIntoParagraphs(raw) {
+  // Split by markdown headings or blank lines first; if a block is > 900 chars, split by lines
+  const blocks = raw.split(/\n{2,}|(?=^#{1,3}\s)/m).map((b) => b.trim()).filter(Boolean);
+  const out = [];
+  for (const block of blocks) {
+    if (block.length <= 900 && !block.includes("\n")) {
+      out.push(block);
+    } else {
+      for (const line of block.split(/\r?\n/)) {
+        const t = line.trim();
+        if (t) out.push(t);
+      }
+    }
+  }
+  return out;
+}
+
 /**
- * Normalize all ingested sources into individual records:
- * { id, source, date, month, type, text, tags, isPrivate, meta }
+ * Normalize all ingested sources into individual records without silent truncation.
  */
 export function normalizeRecords(sources = []) {
   const records = [];
@@ -124,7 +140,6 @@ export function normalizeRecords(sources = []) {
           const monthIdx = months.length > 0 ? months[0] : null;
           const dateToken = extractDateToken(dtStart || text);
 
-          // Duration & evening/weekend heuristic
           let hours = 1;
           const t1 = dtStart.match(/T(\d{2})(\d{2})/);
           const t2 = dtEnd.match(/T(\d{2})(\d{2})/);
@@ -161,11 +176,10 @@ export function normalizeRecords(sources = []) {
       }
     }
 
-    // Journal, retro, json, markdown, txt
-    const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    for (const line of lines) {
-      const months = extractMonthsFromLine(line);
-      const dateToken = extractDateToken(line);
+    const segments = splitLargeTextIntoParagraphs(raw);
+    for (const seg of segments) {
+      const months = extractMonthsFromLine(seg);
+      const dateToken = extractDateToken(seg);
       const targetMonths = months.length > 0 ? months : [null];
       for (const mIdx of targetMonths) {
         records.push({
@@ -175,9 +189,9 @@ export function normalizeRecords(sources = []) {
           month: mIdx !== null ? MONTH_LABELS[mIdx] : "Undated",
           monthIndex: mIdx,
           type,
-          text: line,
-          tags: extractTags(line),
-          isPrivate: Boolean(src.isPrivate) || /#private|\[PRIVATE\]/i.test(line),
+          text: seg,
+          tags: extractTags(seg),
+          isPrivate: Boolean(src.isPrivate) || /#private|\[PRIVATE\]/i.test(seg),
           meta: {},
         });
       }
@@ -185,6 +199,70 @@ export function normalizeRecords(sources = []) {
   }
 
   return records;
+}
+
+/**
+ * Select top records within a character budget, prioritizing anomalous months,
+ * keyword signals, and dated entries. Never silently truncates without a notice.
+ */
+export function selectRecordsForBudget(facts, charBudget = 60_000, maxRecords = 220) {
+  const records = facts?.records || [];
+  const totalChars = records.reduce((sum, r) => sum + r.text.length, 0);
+
+  if (totalChars <= charBudget && records.length <= maxRecords) {
+    return {
+      selectedRecords: records,
+      totalRecords: records.length,
+      analyzedCount: records.length,
+      analyzedChars: totalChars,
+      totalChars,
+      wasBudgeted: false,
+      chunkingNotice: "",
+    };
+  }
+
+  const anomalousMonths = new Set(
+    (facts.anomalies || []).map((a) => a.split(":")[0].trim())
+  );
+
+  const scored = records.map((rec, originalIdx) => {
+    let score = 1;
+    if (rec.monthIndex !== null) score += 2;
+    if (anomalousMonths.has(rec.month)) score += 4;
+    const lower = rec.text.toLowerCase();
+    for (const kw of SIGNAL_KEYWORDS) {
+      if (lower.includes(kw)) score += 3;
+    }
+    if (/^#{1,3}\s/.test(rec.text)) score += 2;
+    return { rec, score, originalIdx };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.originalIdx - b.originalIdx);
+
+  const chosen = [];
+  let usedChars = 0;
+  for (const item of scored) {
+    if (chosen.length >= maxRecords) break;
+    if (usedChars + item.rec.text.length > charBudget && chosen.length > 0) continue;
+    chosen.push(item);
+    usedChars += item.rec.text.length;
+  }
+
+  chosen.sort((a, b) => a.originalIdx - b.originalIdx);
+  const selectedRecords = chosen.map((c) => c.rec);
+
+  const fmtK = (n) => (n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
+  const chunkingNotice = `Analyzed ${selectedRecords.length.toLocaleString()} of ${records.length.toLocaleString()} records (~${fmtK(usedChars)} of ${fmtK(totalChars)} chars) prioritized by anomalies and signal keywords.`;
+
+  return {
+    selectedRecords,
+    totalRecords: records.length,
+    analyzedCount: selectedRecords.length,
+    analyzedChars: usedChars,
+    totalChars,
+    wasBudgeted: true,
+    chunkingNotice,
+  };
 }
 
 /**
@@ -212,6 +290,7 @@ export function buildFactsTable(sources = []) {
   }));
 
   const keywordSignals = Object.fromEntries(SIGNAL_KEYWORDS.map((kw) => [kw, 0]));
+  let datedRecordCount = 0;
 
   for (const rec of records) {
     const lower = rec.text.toLowerCase();
@@ -221,6 +300,7 @@ export function buildFactsTable(sources = []) {
     }
 
     if (rec.monthIndex === null || rec.monthIndex < 0 || rec.monthIndex > 11) continue;
+    datedRecordCount += 1;
     const m = monthly[rec.monthIndex];
     m.entryCount += 1;
     m.wordCount += countWords(rec.text);
@@ -285,13 +365,19 @@ export function buildFactsTable(sources = []) {
   const missingStr = missingMonths.length > 0 ? `No data for ${missingMonths.join(", ")}` : "All 12 months covered";
   const parseSummary = `${records.length} records · ${span} · ${missingStr}`;
 
+  const datedRatio = records.length > 0 ? datedRecordCount / records.length : 0;
+  const isUndatedDocument = records.length > 0 && datedRatio < 0.2;
+  const undatedNotice = isUndatedDocument
+    ? "This looks like a document rather than a dated timeline—month-by-month analysis will be limited. Switching to section-based analysis (add a journal or .ics calendar for monthly trends)."
+    : "";
+
   const busiestMonths = [...monthly]
     .filter((m) => m.entryCount > 0)
     .sort((a, b) => (b.entryCount + b.eventCount) - (a.entryCount + a.eventCount))
     .slice(0, 3)
     .map((m) => ({ month: m.label, entryCount: m.entryCount, wordCount: m.wordCount, expenseTotal: m.expenseTotal }));
 
-  return {
+  const factsObj = {
     records,
     monthly,
     anomalies,
@@ -300,8 +386,15 @@ export function buildFactsTable(sources = []) {
     busiestMonths,
     keywordSignals,
     parseSummary,
+    datedRecordCount,
+    datedRatio,
+    isUndatedDocument,
+    undatedNotice,
     medians: { entryMedian, expenseMedian },
   };
+
+  factsObj.budgetInfo = selectRecordsForBudget(factsObj);
+  return factsObj;
 }
 
 /**
@@ -310,6 +403,7 @@ export function buildFactsTable(sources = []) {
 export function summarizeFactsForPrompt(facts) {
   return {
     parseSummary: facts.parseSummary,
+    isUndatedDocument: facts.isUndatedDocument,
     missingMonths: facts.missingMonths,
     thinMonths: facts.thinMonths,
     busiestMonths: facts.busiestMonths,

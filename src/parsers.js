@@ -160,9 +160,8 @@ export function normalizeSource(input) {
   } else if (ext === "json" || detectedType === "json") {
     detectedType = "json";
     normalized = summarizeJson(normalized);
-  } else if (normalized.length > MAX_PREVIEW_CHARS) {
-    normalized = `${normalized.slice(0, MAX_PREVIEW_CHARS)}\n... (truncated for efficiency)`;
   }
+  // Keep full rawText intact for Stage A smart chunking (no silent truncation)
 
   return {
     id: input.id,

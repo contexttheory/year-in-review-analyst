@@ -184,7 +184,11 @@ async function callGemini({ apiKey = "", systemInstruction, userPrompt, expectJs
   const meta = {
     modelUsed: data.modelUsed || MODEL_CHAIN[0],
     usedFallback: Boolean(data.usedFallback),
+    fallbackReason: String(data.fallbackReason || ""),
   };
+  if (meta.usedFallback) {
+    console.warn(`[Year-in-Review] Fallback model active (${meta.modelUsed}): ${meta.fallbackReason || "primary model unavailable"}`);
+  }
 
   if (!expectJson) {
     return { result: text, ...meta };
@@ -226,7 +230,7 @@ export async function extractCandidateEvidence(apiKey, records, factsSummary) {
   const systemInstruction = `You are Stage B of a verified Year-in-Review pipeline.
 Extract 8 to 15 high-signal evidence quotes from the records below.
 Rules:
-1. Every exact_quote MUST be a literal verbatim substring of the record's text (do not paraphrase or alter wording).
+1. Every exact_quote MUST be a literal verbatim substring of the record's text (max 25 words, do not paraphrase or add ellipses).
 2. Reference the exact record_id from the input.
 3. Return ONLY valid JSON:
 {
@@ -239,7 +243,7 @@ Rules:
   ]
 }`;
 
-  const compactRecords = records.slice(0, 140).map((r) => ({
+  const compactRecords = records.map((r) => ({
     record_id: r.id,
     source: r.source,
     date: r.date,
@@ -250,6 +254,28 @@ Rules:
 
   const userPrompt = `FACTS TABLE:\n${JSON.stringify(factsSummary)}\n\nRECORDS:\n${JSON.stringify(compactRecords)}`;
   return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1600 });
+}
+
+/**
+ * 1-shot repair pass for failed quotes: ask Gemini to re-quote verbatim (max 25 words) from the exact record_id or drop it.
+ */
+export async function repairFailedQuotes(apiKey, failedCandidates, records) {
+  const byId = new Map(records.map((r) => [r.id, r]));
+  const targets = failedCandidates
+    .map((c) => {
+      const rec = c?.record_id ? byId.get(String(c.record_id)) : null;
+      return rec ? { record_id: rec.id, record_text: rec.text, failed_quote: c.exact_quote, why_it_matters: c.why_it_matters } : null;
+    })
+    .filter(Boolean);
+
+  if (targets.length === 0) return { result: { evidence: [] } };
+
+  const systemInstruction = `Re-quote verbatim (max 25 words) from the exact record_text below, or omit the item if no exact quote supports it.
+Return ONLY valid JSON:
+{ "evidence": [{ "record_id": "r1", "exact_quote": "exact substring from record_text", "why_it_matters": "..." }] }`;
+
+  const userPrompt = JSON.stringify(targets);
+  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1000 });
 }
 
 /**
@@ -309,15 +335,26 @@ STRICT RULES:
 }
 
 /**
- * Orchestrate Stage B (extract + verify quotes) and Stage C (synthesize grounded insights).
+ * Orchestrate Stage B (extract + verify quotes + 1-shot repair) and Stage C (synthesize grounded insights).
  */
 export async function runVerifiedPipeline(apiKey, facts, onStageChange = () => {}) {
   onStageChange(2);
-  const stageB = await extractCandidateEvidence(apiKey, facts.records, facts.summaryForPrompt);
-  const { verifiedEvidence, verifiedCount, totalCount } = verifyQuotes(
-    stageB.result?.evidence || [],
-    facts.records
-  );
+  const recordsForAi = facts.budgetInfo?.selectedRecords || facts.records;
+  const stageB = await extractCandidateEvidence(apiKey, recordsForAi, facts.summaryForPrompt);
+  const firstPass = verifyQuotes(stageB.result?.evidence || [], facts.records);
+
+  let verifiedEvidence = [...firstPass.verifiedEvidence];
+  let totalCount = firstPass.totalCount;
+
+  if (firstPass.failedCandidates.length > 0 && verifiedEvidence.length < 6) {
+    try {
+      const repair = await repairFailedQuotes(apiKey, firstPass.failedCandidates, recordsForAi);
+      const secondPass = verifyQuotes(repair.result?.evidence || [], facts.records);
+      verifiedEvidence = [...verifiedEvidence, ...secondPass.verifiedEvidence];
+    } catch {
+      // Non-fatal: proceed with first-pass verified quotes
+    }
+  }
 
   onStageChange(3);
   const stageC = await synthesizeInsights(apiKey, verifiedEvidence, facts.summaryForPrompt);
@@ -325,9 +362,13 @@ export async function runVerifiedPipeline(apiKey, facts, onStageChange = () => {
   return {
     analysis: stageC.result,
     verifiedEvidence,
-    quoteStats: { verifiedCount, totalCount },
+    quoteStats: {
+      verifiedCount: verifiedEvidence.length,
+      totalCount: Math.max(totalCount, verifiedEvidence.length),
+    },
     modelUsed: stageC.modelUsed || stageB.modelUsed,
     usedFallback: Boolean(stageB.usedFallback || stageC.usedFallback),
+    fallbackReason: stageC.fallbackReason || stageB.fallbackReason || "",
   };
 }
 
