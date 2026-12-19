@@ -249,7 +249,7 @@ Rules:
     : "";
 
   const userPrompt = `Analyze the following year-in-review sources:${coverageBlock}\n\n${formatSourcesForPrompt(sources)}`;
-  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 2500 });
+  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1600 });
 }
 
 /**

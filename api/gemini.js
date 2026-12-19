@@ -4,7 +4,12 @@
  * limiting and Origin checks, and never echoes or logs API keys.
  */
 
-const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+const GEMINI_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-2.0-flash",
+];
 const getGeminiEndpoint = (model) => {
   const cleanModel = String(model).replace(/^models\//, "");
   return `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`;
@@ -14,7 +19,7 @@ const MAX_OUTPUT_TOKENS_CAP = 4096;
 const DEFAULT_OUTPUT_TOKENS = 2048;
 const RATE_LIMIT_MAX = 20;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
-const UPSTREAM_TIMEOUT_MS = 30_000;
+const UPSTREAM_TIMEOUT_MS = 12_000;
 
 const ALLOWED_TOP_KEYS = new Set(["contents", "systemInstruction", "generationConfig"]);
 const ALLOWED_GEN_KEYS = new Set(["temperature", "maxOutputTokens", "responseMimeType"]);
@@ -234,22 +239,41 @@ export default async function handler(req, res) {
     return sendJson(res, 400, { error: checked.error });
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-
   try {
     let upstream = null;
+    let lastAbort = false;
+
     for (const model of GEMINI_MODELS) {
-      upstream = await fetch(getGeminiEndpoint(model), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify(checked.sanitized),
-        signal: controller.signal,
+      const attemptController = new AbortController();
+      const attemptTimeout = setTimeout(() => attemptController.abort(), UPSTREAM_TIMEOUT_MS);
+      lastAbort = false;
+      try {
+        upstream = await fetch(getGeminiEndpoint(model), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          body: JSON.stringify(checked.sanitized),
+          signal: attemptController.signal,
+        });
+        if (upstream.status !== 404 && upstream.status !== 429) break;
+      } catch (err) {
+        if (err?.name === "AbortError") {
+          lastAbort = true;
+          upstream = null;
+          continue;
+        }
+        throw err;
+      } finally {
+        clearTimeout(attemptTimeout);
+      }
+    }
+
+    if (!upstream) {
+      return sendJson(res, 504, {
+        error: lastAbort ? "Upstream AI request timed out across models." : "Upstream AI service unreachable.",
       });
-      if (upstream.status !== 404 && upstream.status !== 429) break;
     }
 
     if (!upstream.ok) {
@@ -281,7 +305,5 @@ export default async function handler(req, res) {
       return sendJson(res, 504, { error: "Upstream AI request timed out." });
     }
     return sendJson(res, 502, { error: "Failed to reach upstream AI service." });
-  } finally {
-    clearTimeout(timeoutId);
   }
 }
