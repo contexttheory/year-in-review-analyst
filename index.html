@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="GenAI-powered Year-in-Review Analyst: uncover evidence-backed patterns, turning points, and blind spots, challenge conclusions, and generate a privacy-safe story and realistic plan." />
+  <title>Year-in-Review Analyst — Honest GenAI Reflection</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header" role="banner">
+    <div class="container header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">◈</span>
+        <div>
+          <h1 class="brand-title">Year-in-Review Analyst</h1>
+          <p class="brand-subtitle">Honest, evidence-tied reflection powered by Gemini</p>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <div class="api-key-box">
+          <label for="api-key-input" class="sr-only">Gemini API Key</label>
+          <input
+            id="api-key-input"
+            type="password"
+            autocomplete="off"
+            placeholder="Paste Gemini API key (session only)"
+            aria-describedby="api-key-status"
+          />
+          <button type="button" id="toggle-key-btn" class="btn btn-ghost btn-sm" aria-label="Show or hide API key">Show</button>
+          <span id="api-key-status" class="status-pill" aria-live="polite">No key</span>
+        </div>
+      </div>
+    </div>
+
+    <nav class="workflow-nav" aria-label="Workflow steps">
+      <div class="container nav-steps" role="tablist">
+        <button type="button" class="nav-step active" data-step="ingest" role="tab" aria-selected="true">
+          <span class="step-num">1</span> Bring Your Year
+        </button>
+        <button type="button" class="nav-step" data-step="insights" role="tab" aria-selected="false">
+          <span class="step-num">2</span> Insights &amp; Evidence
+        </button>
+        <button type="button" class="nav-step" data-step="explore" role="tab" aria-selected="false">
+          <span class="step-num">3</span> Ask &amp; Challenge
+        </button>
+        <button type="button" class="nav-step" data-step="plan" role="tab" aria-selected="false">
+          <span class="step-num">4</span> Year-Ahead Plan
+        </button>
+        <button type="button" class="nav-step" data-step="story" role="tab" aria-selected="false">
+          <span class="step-num">5</span> Shareable Story
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main-content" class="container main-layout" tabindex="-1">
+    <div id="global-banner" class="banner hidden" role="status" aria-live="polite"></div>
+
+    <!-- STEP 1: INGEST -->
+    <section id="panel-ingest" class="panel active" aria-labelledby="heading-ingest">
+      <div class="panel-header">
+        <div>
+          <h2 id="heading-ingest">1. Bring Your Year</h2>
+          <p class="muted">
+            Upload journal notes, calendar exports (<code>.ics</code>), expense/activity CSVs, project logs, or retrospectives.
+            Mark any sensitive item <strong>Private</strong> to exclude it from your shareable story.
+          </p>
+        </div>
+        <div class="sample-actions">
+          <button type="button" id="load-sample-solo" class="btn btn-secondary">Load Sample: Solo Year</button>
+          <button type="button" id="load-sample-team" class="btn btn-secondary">Load Sample: Team Retro</button>
+        </div>
+      </div>
+
+      <div class="ingest-grid">
+        <div class="card">
+          <h3>Upload Files</h3>
+          <div id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Drop files here or press Enter to browse">
+            <p class="drop-title">Drop files here or click to browse</p>
+            <p class="muted small">Supports <code>.txt</code>, <code>.md</code>, <code>.csv</code>, <code>.ics</code>, <code>.json</code> (max 2 MB per file)</p>
+            <input id="file-input" type="file" multiple accept=".txt,.md,.csv,.ics,.json" class="sr-only" />
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Or Paste Notes / Logs</h3>
+          <form id="paste-form" class="stack">
+            <div class="row-gap">
+              <div class="field grow">
+                <label for="paste-title">Source Label</label>
+                <input id="paste-title" type="text" placeholder="e.g., Q3 Journal, Project Retro" maxlength="80" />
+              </div>
+              <div class="field">
+                <label for="paste-type">Type</label>
+                <select id="paste-type">
+                  <option value="journal">Journal / Reflection</option>
+                  <option value="retro">Retrospective / Log</option>
+                  <option value="csv">CSV Data</option>
+                  <option value="calendar">Calendar Notes</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="paste-content">Content</label>
+              <textarea id="paste-content" rows="5" placeholder="Paste entries, reflections, dates, or CSV rows..."></textarea>
+            </div>
+            <div class="row-between">
+              <label class="checkbox-label">
+                <input id="paste-private" type="checkbox" />
+                <span>Mark as Private (exclude from shareable story)</span>
+              </label>
+              <button type="submit" class="btn btn-secondary">Add Source</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div class="card sources-card">
+        <div class="row-between">
+          <h3>Ingested Sources (<span id="source-count">0</span>)</h3>
+          <div class="row-gap">
+            <button type="button" id="clear-sources-btn" class="btn btn-ghost btn-sm" disabled>Clear All</button>
+            <button type="button" id="analyze-btn" class="btn btn-primary" disabled>
+              Analyze My Year with Gemini
+            </button>
+          </div>
+        </div>
+        <p id="privacy-summary" class="muted small">No sources added yet.</p>
+        <ul id="source-list" class="source-list" aria-live="polite"></ul>
+      </div>
+    </section>
+
+    <!-- STEP 2: INSIGHTS & EVIDENCE -->
+    <section id="panel-insights" class="panel hidden" aria-labelledby="heading-insights">
+      <div class="panel-header">
+        <div>
+          <h2 id="heading-insights">2. Honest Insights &amp; Evidence</h2>
+          <p class="muted">Every pattern, turning point, and blind spot is tied to specific evidence—or an explicit admission when evidence is thin.</p>
+        </div>
+        <div class="row-gap">
+          <button type="button" id="reanalyze-btn" class="btn btn-secondary">Re-run Analysis</button>
+          <button type="button" class="btn btn-primary nav-jump" data-step="explore">Ask &amp; Challenge →</button>
+        </div>
+      </div>
+
+      <div id="insights-empty" class="card empty-state">
+        <p>Add your year's sources in Step 1 and run <strong>Analyze My Year</strong> to see evidence-backed insights.</p>
+      </div>
+
+      <div id="insights-content" class="hidden stack-lg">
+        <div class="summary-grid">
+          <div class="card metric-card">
+            <span class="metric-label">Overall Assessment</span>
+            <p id="overall-summary" class="metric-text"></p>
+          </div>
+          <div class="card metric-card warning-tint">
+            <span class="metric-label">Honest Evidence Gaps (Where Data Is Thin)</span>
+            <ul id="evidence-gaps-list" class="clean-list"></ul>
+          </div>
+        </div>
+
+        <div class="insight-columns">
+          <div class="stack">
+            <h3 class="section-tag">Patterns</h3>
+            <div id="patterns-list" class="stack"></div>
+          </div>
+          <div class="stack">
+            <h3 class="section-tag">Turning Points</h3>
+            <div id="turning-points-list" class="stack"></div>
+          </div>
+          <div class="stack">
+            <h3 class="section-tag">Blind Spots</h3>
+            <div id="blind-spots-list" class="stack"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 3: ASK & CHALLENGE -->
+    <section id="panel-explore" class="panel hidden" aria-labelledby="heading-explore">
+      <div class="panel-header">
+        <div>
+          <h2 id="heading-explore">3. Ask Anything &amp; Reshape Conclusions</h2>
+          <p class="muted">Interrogate your year or push back on any AI conclusion. Reshaping updates your insights, plan, and story.</p>
+        </div>
+        <button type="button" class="btn btn-primary nav-jump" data-step="plan">Generate Year-Ahead Plan →</button>
+      </div>
+
+      <div class="explore-grid">
+        <div class="card chat-card">
+          <div class="quick-prompts" aria-label="Suggested questions">
+            <button type="button" class="chip" data-prompt="Which months drained me most, and why?">Which months drained me most, and why?</button>
+            <button type="button" class="chip" data-prompt="Where did my actual time or money diverge from my stated priorities?">Time vs. priorities mismatch?</button>
+            <button type="button" class="chip" data-prompt="What am I rationalizing or avoiding in my blind spots?">Challenge my blind spots</button>
+          </div>
+
+          <div id="chat-history" class="chat-history" aria-live="polite"></div>
+
+          <form id="chat-form" class="chat-form">
+            <label for="chat-input" class="sr-only">Ask a question or challenge a conclusion</label>
+            <input
+              id="chat-input"
+              type="text"
+              placeholder="Ask about your year or challenge a conclusion..."
+              autocomplete="off"
+            />
+            <button type="submit" id="chat-send-btn" class="btn btn-primary">Send</button>
+          </form>
+        </div>
+
+        <div class="card reshape-card">
+          <h3>Reshape a Specific Conclusion</h3>
+          <p class="muted small">Select an insight and explain what the AI missed or how you see it differently.</p>
+          <form id="reshape-form" class="stack">
+            <div class="field">
+              <label for="reshape-select">Insight to Challenge</label>
+              <select id="reshape-select">
+                <option value="">Run analysis first...</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="reshape-note">Your Counter-Perspective / Context</label>
+              <textarea id="reshape-note" rows="4" placeholder="e.g., March wasn't work burnout—I was moving apartments, so the drop in output was intentional."></textarea>
+            </div>
+            <button type="submit" id="reshape-btn" class="btn btn-secondary">Reshape Conclusion with Gemini</button>
+          </form>
+          <div id="reshape-log" class="reshape-log"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 4: YEAR-AHEAD PLAN -->
+    <section id="panel-plan" class="panel hidden" aria-labelledby="heading-plan">
+      <div class="panel-header">
+        <div>
+          <h2 id="heading-plan">4. Realistic Plan for the Year Ahead</h2>
+          <p class="muted">Grounded in your refined insights, energy patterns, and blind spots—not generic resolutions.</p>
+        </div>
+        <div class="row-gap">
+          <button type="button" id="generate-plan-btn" class="btn btn-primary">Generate / Refresh Plan</button>
+          <button type="button" class="btn btn-secondary nav-jump" data-step="story">Build Shareable Story →</button>
+        </div>
+      </div>
+
+      <div id="plan-empty" class="card empty-state">
+        <p>Click <strong>Generate / Refresh Plan</strong> after analyzing your year to turn findings into a realistic plan.</p>
+      </div>
+
+      <div id="plan-content" class="hidden stack-lg">
+        <div class="card">
+          <span class="metric-label">North-Star Theme</span>
+          <p id="plan-theme" class="plan-theme"></p>
+        </div>
+
+        <div class="plan-grid">
+          <div class="card">
+            <h3>Keep Doing</h3>
+            <ul id="plan-keep" class="clean-list"></ul>
+          </div>
+          <div class="card">
+            <h3>Stop / Reduce</h3>
+            <ul id="plan-stop" class="clean-list"></ul>
+          </div>
+          <div class="card">
+            <h3>Start / Experiment</h3>
+            <ul id="plan-start" class="clean-list"></ul>
+          </div>
+          <div class="card">
+            <h3>Guardrails for Blind Spots</h3>
+            <ul id="plan-guardrails" class="clean-list"></ul>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>90-Day Realistic First Quarter</h3>
+          <ol id="plan-q1" class="clean-list"></ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 5: SHAREABLE STORY -->
+    <section id="panel-story" class="panel hidden" aria-labelledby="heading-story">
+      <div class="panel-header">
+        <div>
+          <h2 id="heading-story">5. Shareable Year-in-Review Story</h2>
+          <p class="muted">A clean, honest narrative you can share with friends, mentors, or your team—with all Private items strictly excluded.</p>
+        </div>
+        <div class="row-gap">
+          <select id="story-tone" aria-label="Story tone">
+            <option value="candid">Candid &amp; Grounded</option>
+            <option value="team">Team Retrospective</option>
+            <option value="celebratory">Warm &amp; Reflective</option>
+          </select>
+          <button type="button" id="generate-story-btn" class="btn btn-primary">Generate Story</button>
+        </div>
+      </div>
+
+      <div id="privacy-audit-banner" class="banner info hidden" role="status" aria-live="polite"></div>
+
+      <div id="story-empty" class="card empty-state">
+        <p>Click <strong>Generate Story</strong> to create your privacy-filtered Year-in-Review narrative.</p>
+      </div>
+
+      <div id="story-content" class="hidden card stack">
+        <div class="row-between">
+          <h3 id="story-title">My Year in Review</h3>
+          <div class="row-gap">
+            <button type="button" id="copy-story-btn" class="btn btn-secondary btn-sm">Copy Markdown</button>
+            <button type="button" id="download-story-btn" class="btn btn-secondary btn-sm">Download .md</button>
+          </div>
+        </div>
+        <article id="story-body" class="story-body"></article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer" role="contentinfo">
+    <div class="container row-between small muted">
+      <span>Year-in-Review Analyst · Gemini 2.5 Flash · Client-side session key &amp; deterministic privacy filter</span>
+      <span>Built for PromptWars</span>
+    </div>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
