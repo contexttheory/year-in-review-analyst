@@ -21,6 +21,7 @@ const state = {
 const $ = (id) => document.getElementById(id);
 
 const els = {
+  apiKeyForm: $("api-key-form"),
   apiKeyInput: $("api-key-input"),
   toggleKeyBtn: $("toggle-key-btn"),
   apiKeyStatus: $("api-key-status"),
@@ -560,6 +561,15 @@ function init() {
   syncApiKeyUI();
 
   els.apiKeyInput.addEventListener("input", syncApiKeyUI);
+  els.apiKeyForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    syncApiKeyUI();
+    if (getApiKey()) {
+      showBanner("Gemini API key saved for this browser session.", "success");
+    } else {
+      showBanner("Paste a valid Gemini API key (starts with AIza...) and click Save.", "error");
+    }
+  });
   els.toggleKeyBtn.addEventListener("click", () => {
     const isPass = els.apiKeyInput.type === "password";
     els.apiKeyInput.type = isPass ? "text" : "password";

@@ -21,18 +21,19 @@
       </div>
 
       <div class="header-controls">
-        <div class="api-key-box">
-          <label for="api-key-input" class="sr-only">Gemini API Key</label>
+        <form id="api-key-form" class="api-key-box">
+          <label for="api-key-input" class="small muted">Gemini Key:</label>
           <input
             id="api-key-input"
             type="password"
             autocomplete="off"
-            placeholder="Paste Gemini API key (session only)"
+            placeholder="Paste AIza... key"
             aria-describedby="api-key-status"
           />
+          <button type="submit" id="save-key-btn" class="btn btn-secondary btn-sm">Save</button>
           <button type="button" id="toggle-key-btn" class="btn btn-ghost btn-sm" aria-label="Show or hide API key">Show</button>
           <span id="api-key-status" class="status-pill" aria-live="polite">No key</span>
-        </div>
+        </form>
       </div>
     </div>
 
