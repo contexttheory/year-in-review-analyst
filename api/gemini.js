@@ -4,8 +4,9 @@
  * limiting and Origin checks, and never echoes or logs API keys.
  */
 
-const GEMINI_MODEL = "gemini-2.5-flash";
-const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
+const getGeminiEndpoint = (model) =>
+  `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 const MAX_BODY_BYTES = 250 * 1024; // 250 KB
 const MAX_OUTPUT_TOKENS_CAP = 4096;
 const DEFAULT_OUTPUT_TOKENS = 2048;
@@ -235,15 +236,19 @@ export default async function handler(req, res) {
   const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
   try {
-    const upstream = await fetch(GEMINI_ENDPOINT, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify(checked.sanitized),
-      signal: controller.signal,
-    });
+    let upstream = null;
+    for (const model of GEMINI_MODELS) {
+      upstream = await fetch(getGeminiEndpoint(model), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify(checked.sanitized),
+        signal: controller.signal,
+      });
+      if (upstream.status !== 404) break;
+    }
 
     if (upstream.status === 429) {
       return sendJson(
