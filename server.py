@@ -27,6 +27,7 @@ class AppHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         super().end_headers()
 
     def do_POST(self) -> None:
@@ -34,7 +35,8 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_error(404, "Not Found")
             return
 
-        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        override_key = (self.headers.get("x-gemini-api-key") or "").strip()
+        api_key = override_key or os.environ.get("GEMINI_API_KEY", "").strip()
         if not api_key:
             self._send_json(
                 501,

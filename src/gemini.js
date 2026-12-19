@@ -1,13 +1,19 @@
 /**
  * Gemini API client for Year-in-Review Analyst.
- * Supports either a session-only browser API key or a backend /api/gemini proxy.
+ * Calls same-origin /api/gemini proxy by default (CSP connect-src 'self' compliant),
+ * with optional user-provided key via x-gemini-api-key header, exponential backoff
+ * retries on 429/5xx, and one-shot JSON repair retry on malformed JSON responses.
  */
 
-const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
+const PROXY_ENDPOINT = "/api/gemini";
+const MAX_RETRIES = 2;
 
-function getGeminiUrl(model, apiKey) {
-  const base = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-  return apiKey ? `${base}?key=${encodeURIComponent(apiKey.trim())}` : base;
+export class ApiUnavailableError extends Error {
+  constructor(message, status = 0) {
+    super(message);
+    this.name = "ApiUnavailableError";
+    this.status = status;
+  }
 }
 
 /**
@@ -23,13 +29,91 @@ export function formatSourcesForPrompt(sources) {
     .join("\n\n");
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseJsonWithRepair(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    const cleaned = text
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/```\s*$/, "")
+      .trim();
+    return JSON.parse(cleaned);
+  }
+}
+
+async function fetchProxyWithBackoff(payload, apiKey) {
+  const headers = { "Content-Type": "application/json" };
+  const trimmedKey = apiKey ? apiKey.trim() : "";
+  if (trimmedKey) {
+    headers["x-gemini-api-key"] = trimmedKey;
+  }
+
+  let lastStatus = 0;
+  let lastMessage = "AI service unavailable.";
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+    let response;
+    try {
+      response = await fetch(PROXY_ENDPOINT, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      lastStatus = 0;
+      lastMessage = "Network error reaching /api/gemini.";
+      if (attempt < MAX_RETRIES) {
+        await sleep(350 * 2 ** attempt);
+        continue;
+      }
+      throw new ApiUnavailableError(lastMessage, lastStatus);
+    }
+
+    lastStatus = response.status;
+    if (response.ok) {
+      return response.json();
+    }
+
+    let errPayload = {};
+    try {
+      errPayload = await response.json();
+    } catch {
+      errPayload = {};
+    }
+    lastMessage = errPayload.error || `AI request failed (${response.status}).`;
+
+    // Retry on 429 or 5xx (except 501/503 unconfigured)
+    const isTransient = response.status === 429 || (response.status >= 500 && response.status !== 501 && response.status !== 503);
+    if (isTransient && attempt < MAX_RETRIES) {
+      const retryAfter = Number(response.headers.get("Retry-After"));
+      const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1000, 4000)
+        : 400 * 2 ** attempt;
+      await sleep(delayMs);
+      continue;
+    }
+
+    if (response.status === 404 || response.status === 405 || response.status === 429 || response.status >= 500) {
+      throw new ApiUnavailableError(lastMessage, response.status);
+    }
+    throw new Error(lastMessage);
+  }
+
+  throw new ApiUnavailableError(lastMessage, lastStatus);
+}
+
 /**
- * Execute a Gemini generateContent call via direct key or /api/gemini proxy.
- * @param {{ apiKey: string, systemInstruction: string, userPrompt: string, expectJson?: boolean }} opts
+ * Execute a Gemini call via /api/gemini, with one-shot JSON repair retry if needed.
+ * @param {{ apiKey?: string, systemInstruction: string, userPrompt: string, expectJson?: boolean, maxOutputTokens?: number }} opts
  */
-async function callGemini({ apiKey, systemInstruction, userPrompt, expectJson = false }) {
+async function callGemini({ apiKey = "", systemInstruction, userPrompt, expectJson = false, maxOutputTokens = 2048 }) {
   const payload = {
-    system_instruction: {
+    systemInstruction: {
       parts: [{ text: systemInstruction }],
     },
     contents: [
@@ -40,76 +124,58 @@ async function callGemini({ apiKey, systemInstruction, userPrompt, expectJson = 
     ],
     generationConfig: {
       temperature: 0.35,
+      maxOutputTokens,
       ...(expectJson ? { responseMimeType: "application/json" } : {}),
     },
   };
 
-  let response;
-  const trimmedKey = apiKey ? apiKey.trim() : "";
-
-  if (trimmedKey.length > 0) {
-    let lastErrorText = "";
-    for (const model of GEMINI_MODELS) {
-      response = await fetch(getGeminiUrl(model, trimmedKey), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-      if (response.ok) break;
-      lastErrorText = await response.text().catch(() => "");
-      // Retry with fallback model only if model is not found / unsupported
-      if (response.status !== 404) {
-        throw new Error(`Gemini request failed (${response.status}): ${lastErrorText.slice(0, 220)}`);
-      }
-    }
-    if (!response || !response.ok) {
-      throw new Error(`Gemini request failed (${response?.status || "error"}): ${lastErrorText.slice(0, 220)}`);
-    }
-  } else {
-    // Fallback to optional local Python proxy (/api/gemini) if server has GEMINI_API_KEY
-    response = await fetch("/api/gemini", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!response.ok) {
-      const errText = await response.text().catch(() => "");
-      if (response.status === 404 || response.status === 405 || response.status === 501) {
-        throw new Error("Please paste your Gemini API key in the top bar to run AI analysis.");
-      }
-      throw new Error(`Gemini request failed (${response.status}): ${errText.slice(0, 220)}`);
-    }
-  }
-
-  const data = await response.json();
+  const data = await fetchProxyWithBackoff(payload, apiKey);
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!text) {
-    throw new Error("Gemini returned an empty response. Please try again.");
+    throw new Error("AI returned an empty response.");
   }
 
-  if (expectJson) {
-    try {
-      return JSON.parse(text);
-    } catch {
-      const cleaned = text.replace(/^```json\s*/i, "").replace(/```\s*$/, "").trim();
-      return JSON.parse(cleaned);
-    }
+  if (!expectJson) {
+    return text;
   }
-  return text;
+
+  try {
+    return parseJsonWithRepair(text);
+  } catch {
+    // One-shot JSON repair retry
+    const repairPayload = {
+      systemInstruction: {
+        parts: [{ text: "Fix the malformed JSON below and return ONLY valid JSON matching the requested schema." }],
+      },
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: `Malformed output:\n${text}` }],
+        },
+      ],
+      generationConfig: {
+        temperature: 0,
+        maxOutputTokens,
+        responseMimeType: "application/json",
+      },
+    };
+    const repairedData = await fetchProxyWithBackoff(repairPayload, apiKey);
+    const repairedText = repairedData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    return parseJsonWithRepair(repairedText);
+  }
 }
 
 /**
  * Step 2: Analyze all ingested sources into structured, evidence-tied insights.
  */
-export async function analyzeYear(apiKey, sources) {
+export async function analyzeYear(apiKey, sources, coverageSummary = null) {
   const systemInstruction = `You are an honest, perceptive Year-in-Review Analyst.
 Rules:
 1. Base EVERY insight strictly on the user's provided sources. Never invent dates, numbers, or events.
-2. Tie every pattern, turning point, and blind spot to specific evidence (source title + exact quote or row/date).
+2. Tie every pattern, turning point, and blind spot to specific evidence (source title + exact verbatim quote or row/date).
 3. If data for a period or claim is sparse or missing, set confidence to "thin" and plainly admit what is missing in evidenceGaps.
-4. Return ONLY valid JSON matching this exact schema:
+4. Your evidenceGaps MUST agree with the deterministic coverage summary provided.
+5. Return ONLY valid JSON matching this exact schema:
 {
   "overallSummary": "2-3 sentence honest synthesis",
   "evidenceGaps": ["Plain admission of where data is thin or missing"],
@@ -119,7 +185,7 @@ Rules:
       "title": "Short pattern title",
       "insight": "Clear explanation",
       "confidence": "high" | "medium" | "thin",
-      "evidence": [{ "source": "filename", "quote": "exact snippet or row" }]
+      "evidence": [{ "source": "filename", "quote": "exact verbatim snippet or row" }]
     }
   ],
   "turningPoints": [
@@ -128,7 +194,7 @@ Rules:
       "title": "Short turning point title",
       "insight": "What shifted and why it mattered",
       "confidence": "high" | "medium" | "thin",
-      "evidence": [{ "source": "filename", "quote": "exact snippet or row" }]
+      "evidence": [{ "source": "filename", "quote": "exact verbatim snippet or row" }]
     }
   ],
   "blindSpots": [
@@ -137,13 +203,17 @@ Rules:
       "title": "Short blind spot title",
       "insight": "Honest, constructive observation of what may be overlooked",
       "confidence": "high" | "medium" | "thin",
-      "evidence": [{ "source": "filename", "quote": "exact snippet or row" }]
+      "evidence": [{ "source": "filename", "quote": "exact verbatim snippet or row" }]
     }
   ]
 }`;
 
-  const userPrompt = `Analyze the following year-in-review sources:\n\n${formatSourcesForPrompt(sources)}`;
-  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true });
+  const coverageBlock = coverageSummary
+    ? `\n\nDETERMINISTIC COVERAGE SUMMARY:\n${JSON.stringify(coverageSummary)}`
+    : "";
+
+  const userPrompt = `Analyze the following year-in-review sources:${coverageBlock}\n\n${formatSourcesForPrompt(sources)}`;
+  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 2500 });
 }
 
 /**
@@ -166,7 +236,7 @@ Rules:
     analysis
   )}\n\nRECENT CONVERSATION:\n${historyText}\n\nUSER QUESTION: ${question}`;
 
-  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: false });
+  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: false, maxOutputTokens: 1200 });
 }
 
 /**
@@ -188,7 +258,7 @@ Return ONLY valid JSON:
     sources
   )}`;
 
-  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true });
+  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1000 });
 }
 
 /**
@@ -208,7 +278,7 @@ Return ONLY valid JSON:
 }`;
 
   const userPrompt = `REFINED ANALYSIS:\n${JSON.stringify(analysis)}`;
-  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true });
+  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1500 });
 }
 
 /**
@@ -233,5 +303,5 @@ Rules:
     plan?.theme || "None yet"
   }`;
 
-  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: false });
+  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: false, maxOutputTokens: 1200 });
 }
