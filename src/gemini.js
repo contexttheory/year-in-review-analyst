@@ -3,8 +3,12 @@
  * Supports either a session-only browser API key or a backend /api/gemini proxy.
  */
 
-const GEMINI_MODEL = "gemini-2.5-flash";
-const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
+
+function getGeminiUrl(model, apiKey) {
+  const base = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  return apiKey ? `${base}?key=${encodeURIComponent(apiKey.trim())}` : base;
+}
 
 /**
  * Format sources into a compact prompt context block.
@@ -41,15 +45,28 @@ async function callGemini({ apiKey, systemInstruction, userPrompt, expectJson = 
   };
 
   let response;
-  if (apiKey && apiKey.trim().length > 0) {
-    response = await fetch(GEMINI_ENDPOINT, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey.trim(),
-      },
-      body: JSON.stringify(payload),
-    });
+  const trimmedKey = apiKey ? apiKey.trim() : "";
+
+  if (trimmedKey.length > 0) {
+    let lastErrorText = "";
+    for (const model of GEMINI_MODELS) {
+      response = await fetch(getGeminiUrl(model, trimmedKey), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      if (response.ok) break;
+      lastErrorText = await response.text().catch(() => "");
+      // Retry with fallback model only if model is not found / unsupported
+      if (response.status !== 404) {
+        throw new Error(`Gemini request failed (${response.status}): ${lastErrorText.slice(0, 220)}`);
+      }
+    }
+    if (!response || !response.ok) {
+      throw new Error(`Gemini request failed (${response?.status || "error"}): ${lastErrorText.slice(0, 220)}`);
+    }
   } else {
     // Fallback to optional local Python proxy (/api/gemini) if server has GEMINI_API_KEY
     response = await fetch("/api/gemini", {
@@ -57,14 +74,13 @@ async function callGemini({ apiKey, systemInstruction, userPrompt, expectJson = 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-  }
-
-  if (!response.ok) {
-    const errText = await response.text().catch(() => "");
-    if (response.status === 404 || response.status === 405 || response.status === 501) {
-      throw new Error("Please paste your Gemini API key in the top bar to run AI analysis.");
+    if (!response.ok) {
+      const errText = await response.text().catch(() => "");
+      if (response.status === 404 || response.status === 405 || response.status === 501) {
+        throw new Error("Please paste your Gemini API key in the top bar to run AI analysis.");
+      }
+      throw new Error(`Gemini request failed (${response.status}): ${errText.slice(0, 220)}`);
     }
-    throw new Error(`Gemini request failed (${response.status}): ${errText.slice(0, 220)}`);
   }
 
   const data = await response.json();
