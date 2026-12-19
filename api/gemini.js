@@ -256,7 +256,7 @@ export default async function handler(req, res) {
 
     if (!upstream.ok) {
       return sendJson(res, 502, {
-        error: "Upstream AI service returned an error.",
+        error: `Upstream AI service returned HTTP ${upstream.status}.`,
       });
     }
 

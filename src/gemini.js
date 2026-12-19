@@ -103,6 +103,22 @@ async function fetchProxyWithBackoff(payload, apiKey) {
     }
 
     if (response.status === 404 || response.status === 405 || response.status === 429 || response.status >= 500) {
+      // On static hosts (404/405 for /api/gemini), if the user supplied their own key, try direct Gemini REST
+      if ((response.status === 404 || response.status === 405) && trimmedKey) {
+        const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(trimmedKey)}`;
+        const directRes = await fetch(directUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (directRes.ok) {
+          return directRes.json();
+        }
+        const directText = await directRes.text().catch(() => "");
+        const directMsg = `Direct Gemini failed (${directRes.status}): ${directText.slice(0, 180)}`;
+        console.error("[Year-in-Review]", directMsg);
+        throw new Error(directMsg);
+      }
       throw new ApiUnavailableError(lastMessage, response.status);
     }
     throw new Error(lastMessage);

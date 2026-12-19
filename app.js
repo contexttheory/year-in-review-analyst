@@ -668,11 +668,13 @@ async function runAnalysis() {
 
   try {
     let rawAnalysis;
+    let fallbackReason = "";
     try {
       rawAnalysis = await analyzeYear(getApiKey(), state.sources, state.coverage);
       setDemoMode(false);
     } catch (err) {
       if (!(err instanceof ApiUnavailableError)) throw err;
+      fallbackReason = err.message;
       setDemoMode(true);
       const sampleKey = detectSampleKey(state.sources);
       rawAnalysis = sampleKey
@@ -694,7 +696,7 @@ async function runAnalysis() {
     updateDirtyBanners();
     showBanner(
       state.demoMode
-        ? "Demo Mode active (API unavailable/unconfigured): showing pre-computed verified example."
+        ? `Demo Mode active (${fallbackReason || "API unavailable"}): showing pre-computed verified example.`
         : `Analysis complete · ${verifiedCitations} of ${totalCitations} citations verified.`,
       state.demoMode ? "warning" : "success"
     );
