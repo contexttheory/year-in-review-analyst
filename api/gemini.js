@@ -4,9 +4,11 @@
  * limiting and Origin checks, and never echoes or logs API keys.
  */
 
-const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
-const getGeminiEndpoint = (model) =>
-  `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+const getGeminiEndpoint = (model) => {
+  const cleanModel = String(model).replace(/^models\//, "");
+  return `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`;
+};
 const MAX_BODY_BYTES = 250 * 1024; // 250 KB
 const MAX_OUTPUT_TOKENS_CAP = 4096;
 const DEFAULT_OUTPUT_TOKENS = 2048;
@@ -247,21 +249,28 @@ export default async function handler(req, res) {
         body: JSON.stringify(checked.sanitized),
         signal: controller.signal,
       });
-      if (upstream.status !== 404) break;
-    }
-
-    if (upstream.status === 429) {
-      return sendJson(
-        res,
-        429,
-        { error: "Upstream AI rate limit reached. Please retry shortly." },
-        { "Retry-After": "15" }
-      );
+      if (upstream.status !== 404 && upstream.status !== 429) break;
     }
 
     if (!upstream.ok) {
+      let upstreamMsg = `HTTP ${upstream.status}`;
+      try {
+        const errText = await upstream.text();
+        const errJson = JSON.parse(errText);
+        upstreamMsg = errJson?.error?.message || errText.slice(0, 300) || upstreamMsg;
+      } catch {
+        // keep HTTP status
+      }
+      if (upstream.status === 429) {
+        return sendJson(
+          res,
+          429,
+          { error: `Upstream AI rate limit (429): ${upstreamMsg}` },
+          { "Retry-After": "15" }
+        );
+      }
       return sendJson(res, 502, {
-        error: `Upstream AI service returned HTTP ${upstream.status}.`,
+        error: `Upstream AI error (${upstream.status}): ${upstreamMsg}`,
       });
     }
 
