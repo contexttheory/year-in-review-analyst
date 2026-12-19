@@ -179,8 +179,15 @@ export function resetRateLimiterForTests() {
 }
 
 export default async function handler(req, res) {
+  if (req.method === "GET") {
+    return sendJson(res, 200, {
+      ok: true,
+      configured: Boolean(String(process.env.GEMINI_API_KEY || "").trim()),
+    });
+  }
+
   if (req.method !== "POST") {
-    return sendJson(res, 405, { error: "Method not allowed. Use POST." }, { Allow: "POST" });
+    return sendJson(res, 405, { error: "Method not allowed. Use GET or POST." }, { Allow: "GET, POST" });
   }
 
   if (!isOriginAllowed(req)) {

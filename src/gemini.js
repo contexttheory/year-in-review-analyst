@@ -80,12 +80,16 @@ async function fetchProxyWithBackoff(payload, apiKey) {
     }
 
     let errPayload = {};
+    let rawErrText = "";
     try {
-      errPayload = await response.json();
+      rawErrText = await response.text();
+      errPayload = JSON.parse(rawErrText);
     } catch {
       errPayload = {};
     }
-    lastMessage = errPayload.error || `AI request failed (${response.status}).`;
+    const detail = errPayload.error || rawErrText.slice(0, 200) || response.statusText || "Unknown error";
+    lastMessage = `POST /api/gemini failed (${response.status}): ${detail}`;
+    console.error("[Year-in-Review]", lastMessage);
 
     // Retry on 429 or 5xx (except 501/503 unconfigured)
     const isTransient = response.status === 429 || (response.status >= 500 && response.status !== 501 && response.status !== 503);

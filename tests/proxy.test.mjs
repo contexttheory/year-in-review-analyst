@@ -39,15 +39,29 @@ function createFakeRes() {
   };
 }
 
-test("proxy: rejects non-POST with 405 and sets security headers", async () => {
+test("proxy: GET returns health-check JSON without leaking key, and PUT returns 405", async () => {
   resetRateLimiterForTests();
-  const req = createFakeReq({ method: "GET" });
-  const res = createFakeRes();
-  await handler(req, res);
-  assert.equal(res.statusCode, 405);
-  assert.equal(res.getHeader("x-content-type-options"), "nosniff");
-  assert.equal(res.getHeader("x-frame-options"), "DENY");
-  assert.equal(res.getHeader("referrer-policy"), "no-referrer");
+  const prev = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "AIzaSecretHealthTestKey";
+  try {
+    const getReq = createFakeReq({ method: "GET" });
+    const getRes = createFakeRes();
+    await handler(getReq, getRes);
+    assert.equal(getRes.statusCode, 200);
+    assert.deepEqual(getRes.json(), { ok: true, configured: true });
+    assert.equal(JSON.stringify(getRes.json()).includes("AIzaSecretHealthTestKey"), false);
+    assert.equal(getRes.getHeader("x-content-type-options"), "nosniff");
+    assert.equal(getRes.getHeader("x-frame-options"), "DENY");
+    assert.equal(getRes.getHeader("referrer-policy"), "no-referrer");
+
+    const putReq = createFakeReq({ method: "PUT" });
+    const putRes = createFakeRes();
+    await handler(putReq, putRes);
+    assert.equal(putRes.statusCode, 405);
+  } finally {
+    if (prev === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prev;
+  }
 });
 
 test("proxy: returns 503 when server key and override header are missing", async () => {
