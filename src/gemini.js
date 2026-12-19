@@ -1,9 +1,11 @@
 /**
- * Gemini API client for Year-in-Review Analyst.
- * Calls same-origin /api/gemini proxy by default (CSP connect-src 'self' compliant),
- * with optional user-provided key via x-gemini-api-key header, exponential backoff
- * retries on 429/5xx, and one-shot JSON repair retry on malformed JSON responses.
+ * Gemini API client & Verified 3-Stage Pipeline (Stage B Quote Extraction + Stage C Synthesis).
+ * Calls same-origin /api/gemini proxy by default with client timeout, backoff retries,
+ * modelUsed/usedFallback tracking, and one-shot JSON repair retry.
  */
+
+import { CLIENT_TIMEOUT_MS, MODEL_CHAIN } from "./config.js";
+import { verifyQuotes } from "./verify.js";
 
 const PROXY_ENDPOINT = "/api/gemini";
 const MAX_RETRIES = 2;
@@ -17,8 +19,7 @@ export class ApiUnavailableError extends Error {
 }
 
 /**
- * Format sources into a compact prompt context block.
- * @param {Array<{ id: string, title: string, type: string, normalizedText: string, isPrivate: boolean }>} sources
+ * Format sources into a compact prompt context block (used for Q&A and public story).
  */
 export function formatSourcesForPrompt(sources) {
   return sources
@@ -37,7 +38,7 @@ function parseJsonWithRepair(text) {
   try {
     return JSON.parse(text);
   } catch {
-    const cleaned = text
+    const cleaned = String(text || "")
       .replace(/^```json\s*/i, "")
       .replace(/^```\s*/i, "")
       .replace(/```\s*$/, "")
@@ -57,21 +58,29 @@ async function fetchProxyWithBackoff(payload, apiKey) {
   let lastMessage = "AI service unavailable.";
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
     let response;
     try {
       response = await fetch(PROXY_ENDPOINT, {
         method: "POST",
         headers,
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
-    } catch {
+    } catch (err) {
+      clearTimeout(timeoutId);
       lastStatus = 0;
-      lastMessage = "Network error reaching /api/gemini.";
+      lastMessage = err?.name === "AbortError"
+        ? "Client request timed out waiting for /api/gemini."
+        : "Network error reaching /api/gemini.";
       if (attempt < MAX_RETRIES) {
         await sleep(350 * 2 ** attempt);
         continue;
       }
       throw new ApiUnavailableError(lastMessage, lastStatus);
+    } finally {
+      clearTimeout(timeoutId);
     }
 
     lastStatus = response.status;
@@ -91,7 +100,6 @@ async function fetchProxyWithBackoff(payload, apiKey) {
     lastMessage = `POST /api/gemini failed (${response.status}): ${detail}`;
     console.error("[Year-in-Review]", lastMessage);
 
-    // Retry on 429 or 5xx (except 501/503 unconfigured)
     const isTransient = response.status === 429 || (response.status >= 500 && response.status !== 501 && response.status !== 503);
     if (isTransient && attempt < MAX_RETRIES) {
       const retryAfter = Number(response.headers.get("Retry-After"));
@@ -103,12 +111,14 @@ async function fetchProxyWithBackoff(payload, apiKey) {
     }
 
     if (response.status === 404 || response.status === 405 || response.status === 429 || response.status >= 500) {
-      // On static hosts (404/405 for /api/gemini), if the user supplied their own key, try direct Gemini REST
       if ((response.status === 404 || response.status === 405) && trimmedKey) {
-        const directModels = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
         let directRes = null;
-        for (const model of directModels) {
-          const cleanModel = String(model).replace(/^models\//, "");
+        let usedModel = MODEL_CHAIN[0];
+        let usedFallback = false;
+        for (let i = 0; i < MODEL_CHAIN.length; i += 1) {
+          const cleanModel = String(MODEL_CHAIN[i]).replace(/^models\//, "");
+          usedModel = cleanModel;
+          usedFallback = i > 0;
           const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`;
           directRes = await fetch(directUrl, {
             method: "POST",
@@ -121,7 +131,8 @@ async function fetchProxyWithBackoff(payload, apiKey) {
           if (directRes.status !== 404 && directRes.status !== 429) break;
         }
         if (directRes && directRes.ok) {
-          return directRes.json();
+          const directJson = await directRes.json();
+          return { ...directJson, modelUsed: usedModel, usedFallback };
         }
         let directMsg = `HTTP ${directRes?.status || "error"}`;
         try {
@@ -144,10 +155,9 @@ async function fetchProxyWithBackoff(payload, apiKey) {
 }
 
 /**
- * Execute a Gemini call via /api/gemini, with one-shot JSON repair retry if needed.
- * @param {{ apiKey?: string, systemInstruction: string, userPrompt: string, expectJson?: boolean, maxOutputTokens?: number }} opts
+ * Execute a Gemini call via /api/gemini, returning { result, modelUsed, usedFallback }.
  */
-async function callGemini({ apiKey = "", systemInstruction, userPrompt, expectJson = false, maxOutputTokens = 2048 }) {
+async function callGemini({ apiKey = "", systemInstruction, userPrompt, expectJson = false, maxOutputTokens = 1800 }) {
   const payload = {
     systemInstruction: {
       parts: [{ text: systemInstruction }],
@@ -159,7 +169,7 @@ async function callGemini({ apiKey = "", systemInstruction, userPrompt, expectJs
       },
     ],
     generationConfig: {
-      temperature: 0.35,
+      temperature: 0.3,
       maxOutputTokens,
       ...(expectJson ? { responseMimeType: "application/json" } : {}),
     },
@@ -171,17 +181,21 @@ async function callGemini({ apiKey = "", systemInstruction, userPrompt, expectJs
     throw new Error("AI returned an empty response.");
   }
 
+  const meta = {
+    modelUsed: data.modelUsed || MODEL_CHAIN[0],
+    usedFallback: Boolean(data.usedFallback),
+  };
+
   if (!expectJson) {
-    return text;
+    return { result: text, ...meta };
   }
 
   try {
-    return parseJsonWithRepair(text);
+    return { result: parseJsonWithRepair(text), ...meta };
   } catch {
-    // One-shot JSON repair retry
     const repairPayload = {
       systemInstruction: {
-        parts: [{ text: "Fix the malformed JSON below and return ONLY valid JSON matching the requested schema." }],
+        parts: [{ text: "Repair the malformed JSON below and return ONLY valid JSON matching the requested schema." }],
       },
       contents: [
         {
@@ -197,90 +211,154 @@ async function callGemini({ apiKey = "", systemInstruction, userPrompt, expectJs
     };
     const repairedData = await fetchProxyWithBackoff(repairPayload, apiKey);
     const repairedText = repairedData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    return parseJsonWithRepair(repairedText);
+    return {
+      result: parseJsonWithRepair(repairedText),
+      modelUsed: repairedData.modelUsed || meta.modelUsed,
+      usedFallback: Boolean(repairedData.usedFallback || meta.usedFallback),
+    };
   }
 }
 
 /**
- * Step 2: Analyze all ingested sources into structured, evidence-tied insights.
+ * Stage B (AI Call 1): Extract candidate verbatim quotes tied to record_id.
  */
-export async function analyzeYear(apiKey, sources, coverageSummary = null) {
-  const systemInstruction = `You are an honest, perceptive Year-in-Review Analyst.
+export async function extractCandidateEvidence(apiKey, records, factsSummary) {
+  const systemInstruction = `You are Stage B of a verified Year-in-Review pipeline.
+Extract 8 to 15 high-signal evidence quotes from the records below.
 Rules:
-1. Base EVERY insight strictly on the user's provided sources. Never invent dates, numbers, or events.
-2. Tie every pattern, turning point, and blind spot to specific evidence (source title + exact verbatim quote or row/date).
-3. If data for a period or claim is sparse or missing, set confidence to "thin" and plainly admit what is missing in evidenceGaps.
-4. Your evidenceGaps MUST agree with the deterministic coverage summary provided.
-5. Return ONLY valid JSON matching this exact schema:
+1. Every exact_quote MUST be a literal verbatim substring of the record's text (do not paraphrase or alter wording).
+2. Reference the exact record_id from the input.
+3. Return ONLY valid JSON:
 {
-  "overallSummary": "2-3 sentence honest synthesis",
-  "evidenceGaps": ["Plain admission of where data is thin or missing"],
+  "evidence": [
+    {
+      "record_id": "r1",
+      "exact_quote": "verbatim substring from record text",
+      "why_it_matters": "brief reason this quote is significant"
+    }
+  ]
+}`;
+
+  const compactRecords = records.slice(0, 140).map((r) => ({
+    record_id: r.id,
+    source: r.source,
+    date: r.date,
+    month: r.month,
+    type: r.type,
+    text: r.text,
+  }));
+
+  const userPrompt = `FACTS TABLE:\n${JSON.stringify(factsSummary)}\n\nRECORDS:\n${JSON.stringify(compactRecords)}`;
+  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1600 });
+}
+
+/**
+ * Stage C (AI Call 2): Synthesize grounded insights strictly from verified evidence + Facts Table.
+ */
+export async function synthesizeInsights(apiKey, verifiedEvidence, factsSummary) {
+  const systemInstruction = `You are Stage C of a verified Year-in-Review pipeline.
+Synthesize Patterns, Turning Points, and Blind Spots strictly from the VERIFIED EVIDENCE and FACTS TABLE below.
+
+STRICT RULES:
+1. Never cite any number not present in the Facts Table.
+2. Every insight MUST name a specific month, event, source, or person from the data—no generic reflections that could fit anyone's year.
+3. NEVER use these banned cliché phrases: "growth journey", "balance", "resilience", "it seems that", "overall".
+4. Every Blind Spot MUST expose a contradiction between two sources (e.g., calendar overloaded vs. journal never mentioning rest) OR a notable absence in the data.
+5. Derive confidence ("high", "medium", "thin") from evidence count + month coverage. For any "thin" insight, label it "Tentative" in the insight text and explicitly state what missing file or month would resolve the gap.
+6. Return ONLY valid JSON matching this schema:
+{
+  "overallSummary": "2-3 sentence concrete synthesis citing Facts Table numbers",
+  "evidenceGaps": ["Plain admission of missing months/files from Facts Table"],
   "patterns": [
     {
       "id": "p1",
-      "title": "Short pattern title",
-      "insight": "Clear explanation",
+      "title": "Specific pattern title",
+      "insight": "Concrete explanation naming months/sources/Facts Table numbers",
+      "factsNumber": "e.g., Mar: $420 takeout, 2 workouts",
       "confidence": "high" | "medium" | "thin",
-      "evidence": [{ "source": "filename", "quote": "exact verbatim snippet or row" }]
+      "missingToResolve": "Optional: what file/month would resolve if thin",
+      "evidence": [{ "record_id": "r1", "source": "filename", "date": "date", "quote": "exact verified quote" }]
     }
   ],
   "turningPoints": [
     {
       "id": "t1",
-      "title": "Short turning point title",
-      "insight": "What shifted and why it mattered",
+      "title": "Specific turning point title",
+      "insight": "What shifted, naming exact month/event/source",
+      "factsNumber": "e.g., Apr: $49/mo first customer",
       "confidence": "high" | "medium" | "thin",
-      "evidence": [{ "source": "filename", "quote": "exact verbatim snippet or row" }]
+      "missingToResolve": "",
+      "evidence": [{ "record_id": "r2", "source": "filename", "date": "date", "quote": "exact verified quote" }]
     }
   ],
   "blindSpots": [
     {
       "id": "b1",
-      "title": "Short blind spot title",
-      "insight": "Honest, constructive observation of what may be overlooked",
+      "title": "Contradiction or absence title",
+      "insight": "Contradiction between two sources or notable absence",
+      "factsNumber": "e.g., Jun-Aug: 0 CSV rows",
       "confidence": "high" | "medium" | "thin",
-      "evidence": [{ "source": "filename", "quote": "exact verbatim snippet or row" }]
+      "missingToResolve": "",
+      "evidence": [{ "record_id": "r3", "source": "filename", "date": "date", "quote": "exact verified quote" }]
     }
   ]
 }`;
 
-  const coverageBlock = coverageSummary
-    ? `\n\nDETERMINISTIC COVERAGE SUMMARY:\n${JSON.stringify(coverageSummary)}`
-    : "";
-
-  const userPrompt = `Analyze the following year-in-review sources:${coverageBlock}\n\n${formatSourcesForPrompt(sources)}`;
-  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1600 });
+  const userPrompt = `FACTS TABLE:\n${JSON.stringify(factsSummary)}\n\nVERIFIED EVIDENCE ONLY:\n${JSON.stringify(verifiedEvidence)}`;
+  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1800 });
 }
 
 /**
- * Step 3a: Answer any user question about their year, citing evidence or admitting gaps.
+ * Orchestrate Stage B (extract + verify quotes) and Stage C (synthesize grounded insights).
  */
-export async function askYearQuestion(apiKey, sources, analysis, chatHistory, question) {
+export async function runVerifiedPipeline(apiKey, facts, onStageChange = () => {}) {
+  onStageChange(2);
+  const stageB = await extractCandidateEvidence(apiKey, facts.records, facts.summaryForPrompt);
+  const { verifiedEvidence, verifiedCount, totalCount } = verifyQuotes(
+    stageB.result?.evidence || [],
+    facts.records
+  );
+
+  onStageChange(3);
+  const stageC = await synthesizeInsights(apiKey, verifiedEvidence, facts.summaryForPrompt);
+
+  return {
+    analysis: stageC.result,
+    verifiedEvidence,
+    quoteStats: { verifiedCount, totalCount },
+    modelUsed: stageC.modelUsed || stageB.modelUsed,
+    usedFallback: Boolean(stageB.usedFallback || stageC.usedFallback),
+  };
+}
+
+/**
+ * Ask any follow-up question grounded in Facts Table + sources.
+ */
+export async function askYearQuestion(apiKey, sources, analysis, factsSummary, chatHistory, question) {
   const systemInstruction = `You are an honest Year-in-Review Analyst answering follow-up questions.
 Rules:
-- Cite specific sources, dates, or CSV rows as evidence for every claim.
-- If the evidence is thin or missing to answer part of the question, say so plainly.
-- Respect any user corrections/challenges in the conversation history.
-- Keep answers concise, structured, and actionable.`;
+- Cite specific sources, dates, and Facts Table numbers for every claim.
+- If the evidence is thin or missing, say so plainly.
+- Never use clichés like "growth journey", "balance", "resilience", "it seems that", or "overall".`;
 
   const historyText = chatHistory
     .slice(-6)
     .map((m) => `${m.role.toUpperCase()}: ${m.text}`)
     .join("\n");
 
-  const userPrompt = `SOURCES:\n${formatSourcesForPrompt(sources)}\n\nCURRENT ANALYSIS SUMMARY:\n${JSON.stringify(
-    analysis
-  )}\n\nRECENT CONVERSATION:\n${historyText}\n\nUSER QUESTION: ${question}`;
+  const userPrompt = `FACTS TABLE:\n${JSON.stringify(factsSummary)}\n\nSOURCES:\n${formatSourcesForPrompt(
+    sources
+  )}\n\nCURRENT ANALYSIS:\n${JSON.stringify(analysis)}\n\nRECENT CONVERSATION:\n${historyText}\n\nUSER QUESTION: ${question}`;
 
   return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: false, maxOutputTokens: 1200 });
 }
 
 /**
- * Step 3b: Reshape a specific insight based on user's challenge/counter-context.
+ * Reshape a specific insight based on user's challenge/counter-context.
  */
-export async function reshapeInsight(apiKey, sources, targetInsight, userChallenge) {
+export async function reshapeInsight(apiKey, sources, targetInsight, userChallenge, factsSummary) {
   const systemInstruction = `The user is challenging or reshaping one of your Year-in-Review conclusions.
-Re-evaluate the insight honestly using both the original sources and the user's new context.
+Re-evaluate the insight honestly using the Facts Table, sources, and the user's new context.
 Return ONLY valid JSON:
 {
   "title": "Updated or refined title",
@@ -290,52 +368,64 @@ Return ONLY valid JSON:
   "changeNote": "1-sentence explanation of how the conclusion was reshaped"
 }`;
 
-  const userPrompt = `ORIGINAL INSIGHT:\n${JSON.stringify(targetInsight)}\n\nUSER CHALLENGE / NEW CONTEXT:\n${userChallenge}\n\nSOURCES:\n${formatSourcesForPrompt(
-    sources
-  )}`;
+  const userPrompt = `ORIGINAL INSIGHT:\n${JSON.stringify(targetInsight)}\n\nUSER CHALLENGE:\n${userChallenge}\n\nFACTS TABLE:\n${JSON.stringify(
+    factsSummary
+  )}\n\nSOURCES:\n${formatSourcesForPrompt(sources)}`;
 
   return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1000 });
 }
 
 /**
- * Step 4: Convert refined analysis into a realistic Year-Ahead Plan.
+ * Convert refined analysis + Facts Table into 3-5 concrete Year-Ahead goals.
  */
-export async function generateYearPlan(apiKey, analysis) {
-  const systemInstruction = `Convert the user's refined Year-in-Review analysis into a realistic, grounded plan for the year ahead.
-Avoid generic clichés. Every recommendation should connect to an observed pattern, turning point, or blind spot.
+export async function generateYearPlan(apiKey, analysis, factsSummary) {
+  const systemInstruction = `Convert the user's refined Year-in-Review analysis and Facts Table into 3 to 5 concrete goals for the year ahead.
+Every goal MUST include:
+- justifyingFinding: the specific pattern/turning point/blind spot from the analysis
+- twoWeekStep: first small step for the next 2 weeks
+- quarterlyMilestone: concrete quarterly milestone
+- capacityCheck: realistic check against the busiest months in the Facts Table
+- risk: concrete failure mode
+- mitigation: how to prevent it
 Return ONLY valid JSON:
 {
-  "theme": "One clear, grounded theme for the year ahead",
-  "keep": ["3-4 specific habits/practices that worked with evidence"],
-  "stop": ["2-3 specific drains or traps to stop or reduce"],
-  "start": ["2-3 realistic experiments to start"],
-  "guardrails": ["2-3 concrete guardrails against the uncovered blind spots"],
-  "q1Milestones": ["3-4 realistic 90-day milestones for Q1"]
+  "theme": "Concrete theme grounded in the year's data",
+  "goals": [
+    {
+      "goal": "Specific goal",
+      "justifyingFinding": "Finding from analysis",
+      "twoWeekStep": "Action in next 14 days",
+      "quarterlyMilestone": "Q1/Q2 milestone",
+      "capacityCheck": "Check against busiest months",
+      "risk": "Main risk",
+      "mitigation": "Concrete mitigation"
+    }
+  ]
 }`;
 
-  const userPrompt = `REFINED ANALYSIS:\n${JSON.stringify(analysis)}`;
-  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1500 });
+  const userPrompt = `FACTS TABLE:\n${JSON.stringify(factsSummary)}\n\nREFINED ANALYSIS:\n${JSON.stringify(analysis)}`;
+  return callGemini({ apiKey, systemInstruction, userPrompt, expectJson: true, maxOutputTokens: 1600 });
 }
 
 /**
- * Step 5: Generate a privacy-safe Shareable Year-in-Review Story.
+ * Generate a privacy-safe Shareable Year-in-Review Story.
  * Only receives publicSources (private items are already stripped deterministically).
  */
 export async function generateShareableStory(apiKey, publicSources, plan, tone) {
   const toneGuide = {
-    candid: "Candid, grounded, and honest—celebrating real progress while naming lessons learned.",
-    team: "Clear, collaborative team retrospective tone suitable for sharing with stakeholders or teammates.",
-    celebratory: "Warm, reflective, and encouraging while staying anchored in real facts.",
-  }[tone] || "Candid and grounded.";
+    personal: "Personal, candid, and grounded—honest self-reflection for friends or personal notes.",
+    team: "Clear, collaborative Team Update suitable for sharing with teammates or stakeholders.",
+    linkedin: "Crisp, engaging LinkedIn post with concrete numbers, lessons learned, and zero fluff.",
+  }[tone] || "Personal and candid.";
 
   const systemInstruction = `Write a shareable Year-in-Review story in clean Markdown.
 Rules:
 - Tone: ${toneGuide}
 - Use ONLY the public sources provided below. Never mention or guess anything private.
-- Include a short title, a 2-3 paragraph narrative arc (with turning points), 3-5 bulleted highlights, and a brief look ahead.
-- Keep it concise (300-450 words) and ready to share.`;
+- Avoid clichés ("growth journey", "balance", "resilience", "it seems that", "overall").
+- Keep it concise (250-420 words) and ready to share.`;
 
-  const userPrompt = `PUBLIC SOURCES ONLY:\n${formatSourcesForPrompt(publicSources)}\n\nYEAR-AHEAD THEME (optional context):\n${
+  const userPrompt = `PUBLIC SOURCES ONLY:\n${formatSourcesForPrompt(publicSources)}\n\nYEAR-AHEAD THEME:\n${
     plan?.theme || "None yet"
   }`;
 

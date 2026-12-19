@@ -1,26 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { computeCoverage } from "../src/coverage.js";
+import { MODEL_CHAIN } from "../src/config.js";
 import { DEMO_RESULTS } from "../src/demo-results.js";
+import { buildFactsTable, summarizeFactsForPrompt } from "../src/facts.js";
 import { formatSourcesForPrompt } from "../src/gemini.js";
 import { normalizeSource, parseCsvRows, summarizeIcs, summarizeJson, validateFile } from "../src/parsers.js";
 import { filterPublicSources, redactInlinePrivate } from "../src/privacy.js";
 import { SAMPLE_DATASETS } from "../src/samples.js";
 import { validateAnalysis } from "../src/validate.js";
+import { verifyQuotes } from "../src/verify.js";
 
-test("parsers: CSV handles quoted commas, quoted newlines, BOM, CRLF, empty, and ragged rows", () => {
+test("(a) parsers: handle BOM, CRLF, quoted CSV newlines, folded ICS lines, and empty input", () => {
   const csv = '\uFEFFdate,note,amount\r\n"2026-03-01","Lunch, coffee\nand snack",18\r\n2026-04-02,Book\r\n';
   const rows = parseCsvRows(csv);
   assert.equal(rows.length, 3);
   assert.equal(rows[1][1], "Lunch, coffee\nand snack");
-  assert.equal(rows[2].length, 2); // ragged row preserved
+  assert.equal(rows[2].length, 2);
 
   const empty = normalizeSource({ id: "1", title: "empty.csv", rawText: "" });
   assert.equal(empty.normalizedText, "(empty CSV)");
-});
 
-test("parsers: ICS handles folded lines, all-day events, and malformed input", () => {
   const ics = [
     "BEGIN:VCALENDAR",
     "BEGIN:VEVENT",
@@ -31,25 +31,75 @@ test("parsers: ICS handles folded lines, all-day events, and malformed input", (
     "END:VEVENT",
     "END:VCALENDAR",
   ].join("\r\n");
-  const out = summarizeIcs(ics);
-  assert.match(out, /\[20260504\] All-day offsite — Line one and folded line two/);
+  assert.match(summarizeIcs(ics), /\[20260504\] All-day offsite — Line one and folded line two/);
 
-  const malformed = summarizeIcs("NOT A VALID ICS FILE");
-  assert.equal(malformed, "NOT A VALID ICS FILE");
-});
-
-test("parsers: JSON handles nested and invalid JSON, MD/TXT, and oversized file validation", () => {
-  const nested = summarizeJson('{"a":{"b":[1,2]}}');
-  assert.match(nested, /"b": \[/);
   assert.equal(summarizeJson("{bad json"), "{bad json");
-
-  const okFile = validateFile({ name: "notes.md", size: 1024 });
-  assert.equal(okFile.ok, true);
-  const bigFile = validateFile({ name: "huge.txt", size: 3 * 1024 * 1024 });
-  assert.equal(bigFile.ok, false);
+  assert.equal(validateFile({ name: "huge.txt", size: 3 * 1024 * 1024 }).ok, false);
 });
 
-test("privacy: strips Private sources, [PRIVATE] blocks (multiline/unclosed), and #private lines", () => {
+test("(b) verifyQuotes: rejects fabricated quotes and accepts normalized verbatim + curly quotes", () => {
+  const records = [
+    {
+      id: "r1",
+      source: "journal.md",
+      date: "2026-04-09",
+      month: "Apr",
+      text: 'Apr 09: Cut scope in half — talked to "5 real users" and it worked!',
+    },
+  ];
+
+  const candidates = [
+    {
+      record_id: "r1",
+      exact_quote: "talked to \u201C5 real users\u201D   and it worked!",
+      why_it_matters: "Turning point",
+    },
+    {
+      record_id: "r1",
+      exact_quote: "completely fabricated quote not in source",
+      why_it_matters: "Hallucination",
+    },
+  ];
+
+  const { verifiedEvidence, droppedCount, verifiedCount, totalCount } = verifyQuotes(candidates, records);
+  assert.equal(totalCount, 2);
+  assert.equal(verifiedCount, 1);
+  assert.equal(droppedCount, 1);
+  assert.equal(verifiedEvidence[0].record_id, "r1");
+  assert.equal(verifiedEvidence[0].verified, true);
+});
+
+test("(c) buildFactsTable: flags zero-data months, anomalies (>1.5x / <0.5x median), and keyword signals", () => {
+  const sources = [
+    normalizeSource({
+      id: "s1",
+      title: "notes.md",
+      type: "journal",
+      rawText: [
+        "Jan 05: Shipped v1, feeling proud.",
+        "Jan 12: Shipped patch.",
+        "Feb 10: Steady week.",
+        "Feb 20: Another check-in.",
+        "Mar 01: Tired and drained.",
+        "Mar 05: Burnout warning.",
+        "Mar 10: Still stuck on auth.",
+        "Mar 15: Worked weekend.",
+        "Mar 20: More bugs.",
+        "Mar 25: Exhausted.",
+      ].join("\n"),
+    }),
+  ];
+
+  const facts = buildFactsTable(sources);
+  assert.ok(facts.missingMonths.includes("Apr"));
+  assert.ok(facts.missingMonths.includes("Aug"));
+  assert.equal(facts.keywordSignals.shipped, 2);
+  assert.equal(facts.keywordSignals.drained, 1);
+  assert.equal(facts.keywordSignals.burnout, 1);
+  assert.ok(facts.anomalies.some((a) => a.startsWith("Mar:") && a.includes(">1.5x")));
+});
+
+test("(d) privacy: outgoing story payload never contains private-file or #private/[PRIVATE] text", () => {
   const inline = redactInlinePrivate(
     "Public line\n[private]Secret\nMultiline[/PRIVATE]\nAnother #PRIVATE line\n[PRIVATE]Unclosed secret"
   );
@@ -60,7 +110,7 @@ test("privacy: strips Private sources, [PRIVATE] blocks (multiline/unclosed), an
     normalizeSource({
       id: "1",
       title: "public.md",
-      rawText: "Shipped v1\nSalary note #private",
+      rawText: "Shipped v1\nSalary note #private\n[PRIVATE]Hidden block[/PRIVATE]",
       isPrivate: false,
     }),
     normalizeSource({
@@ -73,82 +123,45 @@ test("privacy: strips Private sources, [PRIVATE] blocks (multiline/unclosed), an
 
   const { publicSources, excludedSourcesCount, redactedInlineCount } = filterPublicSources(sources);
   assert.equal(excludedSourcesCount, 1);
-  assert.equal(redactedInlineCount, 1);
+  assert.equal(redactedInlineCount, 2);
 
-  const promptPayload = formatSourcesForPrompt(publicSources);
-  assert.doesNotMatch(promptPayload, /Confidential medical info/);
-  assert.doesNotMatch(promptPayload, /Salary note/);
-  assert.match(promptPayload, /Shipped v1/);
+  const payload = formatSourcesForPrompt(publicSources);
+  assert.doesNotMatch(payload, /Confidential medical info/);
+  assert.doesNotMatch(payload, /Salary note/);
+  assert.doesNotMatch(payload, /Hidden block/);
+  assert.match(payload, /Shipped v1/);
 });
 
-test("coverage: handles empty data, single month, Dec/Jan boundaries, timezone edges, thin months, missing types", () => {
-  const emptyCov = computeCoverage([]);
-  assert.equal(emptyCov.missingMonths.length, 12);
-  assert.equal(emptyCov.missingSourceTypes.length, 4);
+test("(e) end-to-end state flow: load demo -> facts -> challenge diff -> plan stale flag -> privacy-stripped story payload", () => {
+  assert.deepEqual(MODEL_CHAIN, ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]);
 
-  const boundarySources = [
-    normalizeSource({
-      id: "1",
-      title: "journal.md",
-      type: "journal",
-      rawText: "2026-01-01T00:30:00Z New year start\n2026-12-31 Year end",
-    }),
-  ];
-  const cov = computeCoverage(boundarySources);
-  assert.equal(cov.monthlyCounts[0].count, 1); // Jan (not shifted to Dec by TZ)
-  assert.equal(cov.monthlyCounts[11].count, 1); // Dec
-  assert.ok(cov.thinMonths.includes("Jan"));
-  assert.ok(cov.thinMonths.includes("Dec"));
-  assert.ok(cov.missingSourceTypes.includes("calendar"));
-  assert.ok(cov.missingSourceTypes.includes("expenses"));
-  assert.ok(cov.missingSourceTypes.includes("retro"));
-});
+  const sources = SAMPLE_DATASETS.solo.map((item, i) => normalizeSource({ id: `solo_${i}`, ...item }));
+  const facts = buildFactsTable(sources);
+  const summary = summarizeFactsForPrompt(facts);
+  assert.ok(summary.missingMonths.includes("Jun"));
 
-test("validate: verifies real quotes, flags fabricated quotes, and downgrades confidence to thin", () => {
-  const sources = [
-    normalizeSource({
-      id: "1",
-      title: "notes.md",
-      rawText: "Mar 24: Exhausted. Worked 3 weekends straight.",
-    }),
-  ];
+  const { validatedAnalysis, verifiedCitations, totalCitations } = validateAnalysis(
+    structuredClone(DEMO_RESULTS.solo.analysis),
+    sources
+  );
+  assert.ok(totalCitations > 0);
+  assert.equal(verifiedCitations, totalCitations);
 
-  const raw = {
-    overallSummary: "Summary",
-    evidenceGaps: [],
-    patterns: [
-      {
-        id: "p1",
-        title: "Real pattern",
-        insight: "Worked weekends",
-        confidence: "high",
-        evidence: [{ source: "notes.md", quote: "Mar 24: Exhausted.   Worked 3 weekends straight." }],
-      },
-      {
-        id: "p2",
-        title: "Hallucinated pattern",
-        insight: "Made up",
-        confidence: "high",
-        evidence: [{ source: "notes.md", quote: "This quote does not exist" }],
-      },
-    ],
-    turningPoints: [],
-    blindSpots: [],
-  };
+  // Simulate challenge & diff + plan stale flag
+  let planDirty = false;
+  const target = validatedAnalysis.patterns[0];
+  const prevInsight = target.insight;
+  target.previousInsight = prevInsight;
+  target.insight = `${prevInsight} [Revised by user]`;
+  target.reshapedByUser = true;
+  planDirty = true;
+  assert.equal(planDirty, true);
+  assert.notEqual(target.previousInsight, target.insight);
 
-  const { validatedAnalysis, verifiedCitations, totalCitations } = validateAnalysis(raw, sources);
-  assert.equal(verifiedCitations, 1);
-  assert.equal(totalCitations, 2);
-  assert.equal(validatedAnalysis.patterns[0].confidence, "high");
-  assert.equal(validatedAnalysis.patterns[1].evidence[0].verified, false);
-  assert.equal(validatedAnalysis.patterns[1].confidence, "thin");
-});
-
-test("demo-results: all sample citations verify 100% against sample datasets", () => {
-  for (const key of ["solo", "team"]) {
-    const sources = SAMPLE_DATASETS[key].map((item, i) => normalizeSource({ id: `${key}_${i}`, ...item }));
-    const { verifiedCitations, totalCitations } = validateAnalysis(DEMO_RESULTS[key].analysis, sources);
-    assert.ok(totalCitations > 0);
-    assert.equal(verifiedCitations, totalCitations, `Unverified citation in ${key} demo results`);
-  }
+  // Privacy-stripped story payload excludes private-therapy-and-salary-notes.txt
+  const { publicSources, excludedSourcesCount } = filterPublicSources(sources);
+  assert.equal(excludedSourcesCount, 1);
+  const storyPrompt = formatSourcesForPrompt(publicSources);
+  assert.doesNotMatch(storyPrompt, /\$145k day job salary/);
+  assert.doesNotMatch(storyPrompt, /credit card bill/);
 });

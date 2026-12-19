@@ -78,10 +78,13 @@ function validateInsightArray(list, prefix, sources) {
       id: String(item?.id || `${prefix}${idx + 1}`),
       title: String(item?.title || "Untitled Insight"),
       insight: String(item?.insight || ""),
+      factsNumber: String(item?.factsNumber || ""),
+      missingToResolve: String(item?.missingToResolve || ""),
       confidence,
       evidence: evResult.items,
       reshapedByUser: Boolean(item?.reshapedByUser),
       previousInsight: item?.previousInsight || null,
+      history: Array.isArray(item?.history) ? item.history : [],
     };
   });
 

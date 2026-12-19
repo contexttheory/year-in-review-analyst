@@ -1,12 +1,12 @@
-import { computeCoverage } from "./src/coverage.js";
-import { buildGenericDemoAnalysis, DEMO_RESULTS, detectSampleKey } from "./src/demo-results.js";
+import { DEMO_RESULTS, buildGenericDemoAnalysis, detectSampleKey } from "./src/demo-results.js";
+import { buildFactsTable, summarizeFactsForPrompt } from "./src/facts.js";
 import {
-  analyzeYear,
   ApiUnavailableError,
   askYearQuestion,
   generateShareableStory,
   generateYearPlan,
   reshapeInsight,
+  runVerifiedPipeline,
 } from "./src/gemini.js";
 import { normalizeSource, validateFile } from "./src/parsers.js";
 import { filterPublicSources } from "./src/privacy.js";
@@ -15,10 +15,10 @@ import { validateAnalysis } from "./src/validate.js";
 
 const state = {
   sources: [],
-  coverage: null,
+  facts: null,
+  selectedMonthIdx: null,
   analysis: null,
-  verifiedCitations: 0,
-  totalCitations: 0,
+  quoteStats: null,
   plan: null,
   storyMarkdown: "",
   chatHistory: [],
@@ -32,6 +32,7 @@ const state = {
 const $ = (id) => document.getElementById(id);
 
 const els = {
+  modelStatusPill: $("model-status-pill"),
   modeIndicator: $("mode-indicator"),
   switchLiveBtn: $("switch-live-btn"),
   apiKeyForm: $("api-key-form"),
@@ -39,6 +40,8 @@ const els = {
   toggleKeyBtn: $("toggle-key-btn"),
   apiKeyStatus: $("api-key-status"),
   globalBanner: $("global-banner"),
+  pipelineProgress: $("pipeline-progress"),
+  pipelineSteps: Array.from(document.querySelectorAll(".p-step")),
   navSteps: Array.from(document.querySelectorAll(".nav-step")),
   panels: {
     ingest: $("panel-ingest"),
@@ -64,10 +67,14 @@ const els = {
   reanalyzeBtn: $("reanalyze-btn"),
   citationVerifyBadge: $("citation-verify-badge"),
   coverageCard: $("coverage-card"),
-  coverageSummaryText: $("coverage-summary-text"),
+  parseSummaryBanner: $("parse-summary-banner"),
   coverageStrip: $("coverage-strip"),
+  monthRecordsPanel: $("month-records-panel"),
+  monthRecordsTitle: $("month-records-title"),
+  monthRecordsList: $("month-records-list"),
+  closeMonthRecords: $("close-month-records"),
+  factsSignalsRow: $("facts-signals-row"),
   coverageTableBody: $("coverage-table-body"),
-  insightsSkeleton: $("insights-skeleton"),
   insightsEmpty: $("insights-empty"),
   insightsContent: $("insights-content"),
   overallSummary: $("overall-summary"),
@@ -75,6 +82,7 @@ const els = {
   patternsList: $("patterns-list"),
   turningPointsList: $("turning-points-list"),
   blindSpotsList: $("blind-spots-list"),
+  quickPrompts: $("quick-prompts"),
   chatHistory: $("chat-history"),
   chatForm: $("chat-form"),
   chatInput: $("chat-input"),
@@ -90,11 +98,7 @@ const els = {
   planEmpty: $("plan-empty"),
   planContent: $("plan-content"),
   planTheme: $("plan-theme"),
-  planKeep: $("plan-keep"),
-  planStop: $("plan-stop"),
-  planStart: $("plan-start"),
-  planGuardrails: $("plan-guardrails"),
-  planQ1: $("plan-q1"),
+  planGoalsGrid: $("plan-goals-grid"),
   storyTone: $("story-tone"),
   generateStoryBtn: $("generate-story-btn"),
   storyDirtyBanner: $("story-dirty-banner"),
@@ -104,6 +108,7 @@ const els = {
   storyContent: $("story-content"),
   storyBody: $("story-body"),
   copyStoryBtn: $("copy-story-btn"),
+  exportStoryBtn: $("export-story-btn"),
   printStoryBtn: $("print-story-btn"),
   drawerBackdrop: $("drawer-backdrop"),
   evidenceDrawer: $("evidence-drawer"),
@@ -126,6 +131,30 @@ function showBanner(message, type = "info") {
   els.globalBanner.className = `banner ${type}`;
   els.globalBanner.textContent = message;
   els.globalBanner.classList.remove("hidden");
+}
+
+function setModelStatus(modelUsed, usedFallback) {
+  if (!modelUsed) {
+    els.modelStatusPill.classList.add("hidden");
+    return;
+  }
+  els.modelStatusPill.textContent = usedFallback
+    ? `Fallback model: ${modelUsed}`
+    : `Model: ${modelUsed}`;
+  els.modelStatusPill.classList.remove("hidden");
+}
+
+function setPipelineStage(activeStage) {
+  if (!activeStage) {
+    els.pipelineProgress.classList.add("hidden");
+    return;
+  }
+  els.pipelineProgress.classList.remove("hidden");
+  els.pipelineSteps.forEach((stepEl) => {
+    const num = Number(stepEl.dataset.stage);
+    stepEl.classList.toggle("active", num === activeStage);
+    stepEl.classList.toggle("done", num < activeStage);
+  });
 }
 
 function setDemoMode(enabled) {
@@ -174,7 +203,6 @@ function setBusy(isBusy, label = "") {
   els.reshapeBtn.disabled = isBusy;
   els.generatePlanBtn.disabled = isBusy;
   els.generateStoryBtn.disabled = isBusy;
-  els.insightsSkeleton.classList.toggle("hidden", !isBusy);
   if (isBusy && label) {
     showBanner(label, "info");
   }
@@ -183,6 +211,17 @@ function setBusy(isBusy, label = "") {
 function updateDirtyBanners() {
   els.planDirtyBanner.classList.toggle("hidden", !(state.plan && state.planDirty));
   els.storyDirtyBanner.classList.toggle("hidden", !(state.storyMarkdown && state.storyDirty));
+}
+
+function renderPrivacyReport() {
+  if (state.sources.length === 0) {
+    els.privacyAuditBanner.classList.add("hidden");
+    return;
+  }
+  const { excludedSourcesCount, redactedInlineCount } = filterPublicSources(state.sources);
+  const totalExcluded = excludedSourcesCount + redactedInlineCount;
+  els.privacyAuditBanner.textContent = `Privacy Report: ${totalExcluded} item(s) excluded (${redactedInlineCount} by tag, ${excludedSourcesCount} from Private files — 0 private bytes sent).`;
+  els.privacyAuditBanner.classList.remove("hidden");
 }
 
 function renderSources() {
@@ -232,6 +271,7 @@ function renderSources() {
     togglePrivBtn.addEventListener("click", () => {
       src.isPrivate = !src.isPrivate;
       renderSources();
+      renderPrivacyReport();
     });
 
     const removeBtn = document.createElement("button");
@@ -241,12 +281,14 @@ function renderSources() {
     removeBtn.addEventListener("click", () => {
       state.sources = state.sources.filter((item) => item.id !== src.id);
       renderSources();
+      renderPrivacyReport();
     });
 
     actions.append(togglePrivBtn, removeBtn);
     li.append(meta, actions);
     els.sourceList.appendChild(li);
   }
+  renderPrivacyReport();
 }
 
 function addSource(input) {
@@ -267,6 +309,10 @@ async function handleFiles(fileList) {
       continue;
     }
     const text = await file.text();
+    if (!text.trim()) {
+      showBanner(`"${file.name}" is empty.`, "error");
+      continue;
+    }
     addSource({
       title: file.name,
       type: "notes",
@@ -276,27 +322,54 @@ async function handleFiles(fileList) {
   }
 }
 
-function renderCoverage() {
-  if (!state.coverage || state.sources.length === 0) {
+function openMonthRecords(monthObj) {
+  state.selectedMonthIdx = monthObj.monthIndex;
+  els.monthRecordsTitle.textContent = `${monthObj.label} — ${monthObj.entryCount} record(s), ${monthObj.wordCount} words${monthObj.expenseTotal ? `, $${monthObj.expenseTotal}` : ""}`;
+  els.monthRecordsList.replaceChildren();
+
+  if (monthObj.records.length === 0) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = "No dated records for this month.";
+    els.monthRecordsList.appendChild(li);
+  } else {
+    for (const rec of monthObj.records) {
+      const li = document.createElement("li");
+      li.textContent = `[${rec.source} · ${rec.date}] ${rec.text}`;
+      els.monthRecordsList.appendChild(li);
+    }
+  }
+  els.monthRecordsPanel.classList.remove("hidden");
+  renderFactsAndCoverage();
+}
+
+function renderFactsAndCoverage() {
+  if (!state.facts || state.sources.length === 0) {
     els.coverageCard.classList.add("hidden");
     return;
   }
   els.coverageCard.classList.remove("hidden");
+  els.parseSummaryBanner.textContent = state.facts.parseSummary;
 
-  const maxCount = Math.max(2, ...state.coverage.monthlyCounts.map((m) => m.count));
+  const maxLoad = Math.max(2, ...state.facts.monthly.map((m) => m.entryCount + m.eventCount));
   els.coverageStrip.replaceChildren();
   els.coverageTableBody.replaceChildren();
 
-  for (const m of state.coverage.monthlyCounts) {
-    const col = document.createElement("div");
-    col.className = "cov-col";
+  for (const m of state.facts.monthly) {
+    const status = m.entryCount === 0 ? "missing" : m.entryCount < 2 ? "thin" : "covered";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `cov-col${state.selectedMonthIdx === m.monthIndex ? " selected" : ""}`;
+    btn.setAttribute("aria-label", `${m.label}: ${m.entryCount} entries, ${m.wordCount} words`);
+    btn.addEventListener("click", () => openMonthRecords(m));
 
     const barWrap = document.createElement("div");
     barWrap.className = "cov-bar-wrap";
 
     const bar = document.createElement("div");
-    bar.className = `cov-bar ${m.status}`;
-    bar.style.height = m.count === 0 ? "0%" : `${Math.max(20, Math.round((m.count / maxCount) * 100))}%`;
+    bar.className = `cov-bar ${status}`;
+    const load = m.entryCount + m.eventCount;
+    bar.style.height = load === 0 ? "0%" : `${Math.max(20, Math.round((load / maxLoad) * 100))}%`;
     barWrap.appendChild(bar);
 
     const lbl = document.createElement("span");
@@ -305,25 +378,57 @@ function renderCoverage() {
 
     const cnt = document.createElement("span");
     cnt.className = "cov-count";
-    cnt.textContent = `${m.count}`;
+    cnt.textContent = `${m.entryCount}`;
 
-    col.append(barWrap, lbl, cnt);
-    els.coverageStrip.appendChild(col);
+    btn.append(barWrap, lbl, cnt);
+    els.coverageStrip.appendChild(btn);
 
     const tr = document.createElement("tr");
-    const tdM = document.createElement("td");
-    tdM.textContent = m.label;
-    const tdC = document.createElement("td");
-    tdC.textContent = String(m.count);
-    const tdS = document.createElement("td");
-    tdS.textContent = m.status;
-    tr.append(tdM, tdC, tdS);
+    for (const val of [m.label, String(m.entryCount), String(m.wordCount), `$${m.expenseTotal}`]) {
+      const td = document.createElement("td");
+      td.textContent = val;
+      tr.appendChild(td);
+    }
     els.coverageTableBody.appendChild(tr);
   }
 
-  const thinList = state.coverage.thinMonths.join(", ") || "none";
-  const missingList = state.coverage.missingMonths.join(", ") || "none";
-  els.coverageSummaryText.textContent = `Thin (<2 entries): ${thinList} · Missing: ${missingList}`;
+  els.factsSignalsRow.replaceChildren();
+  for (const [kw, count] of Object.entries(state.facts.keywordSignals)) {
+    if (count > 0) {
+      const pill = document.createElement("span");
+      pill.className = "status-pill";
+      pill.textContent = `${kw}: ${count}`;
+      els.factsSignalsRow.appendChild(pill);
+    }
+  }
+  for (const anom of state.facts.anomalies.slice(0, 3)) {
+    const pill = document.createElement("span");
+    pill.className = "badge thin";
+    pill.textContent = anom;
+    els.factsSignalsRow.appendChild(pill);
+  }
+}
+
+function renderStarterQuestions() {
+  els.quickPrompts.replaceChildren();
+  const questions = ["Which months drained me most, and why?"];
+  if (state.facts?.busiestMonths?.[0]) {
+    const topM = state.facts.busiestMonths[0].month;
+    questions.push(`What happened in ${topM} (${state.facts.busiestMonths[0].entryCount} entries)?`);
+  }
+  if (state.facts?.missingMonths?.length > 0) {
+    questions.push(`Why is data missing for ${state.facts.missingMonths.slice(0, 3).join(", ")}?`);
+  }
+  questions.push("Where do my sources contradict each other?");
+
+  for (const q of questions) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chip";
+    btn.textContent = q;
+    btn.addEventListener("click", () => runChatQuestion(q));
+    els.quickPrompts.appendChild(btn);
+  }
 }
 
 function openEvidenceDrawer(evidenceItem, triggerEl) {
@@ -332,7 +437,7 @@ function openEvidenceDrawer(evidenceItem, triggerEl) {
     (s) => s.title.toLowerCase() === String(evidenceItem.source || "").toLowerCase()
   );
 
-  els.drawerTitle.textContent = evidenceItem.source || "Unknown Source";
+  els.drawerTitle.textContent = `${evidenceItem.source || "Source"}${evidenceItem.date ? ` · ${evidenceItem.date}` : ""}`;
   els.drawerStatus.textContent = evidenceItem.verified
     ? "Verified verbatim excerpt in source."
     : "Unverified citation — exact quote was not found verbatim in this source.";
@@ -343,15 +448,11 @@ function openEvidenceDrawer(evidenceItem, triggerEl) {
 
   if (quote && fullText.toLowerCase().includes(quote.toLowerCase())) {
     const idx = fullText.toLowerCase().indexOf(quote.toLowerCase());
-    const before = fullText.slice(0, idx);
-    const matched = fullText.slice(idx, idx + quote.length);
-    const after = fullText.slice(idx + quote.length);
-
-    els.drawerExcerpt.appendChild(document.createTextNode(before));
+    els.drawerExcerpt.appendChild(document.createTextNode(fullText.slice(0, idx)));
     const mark = document.createElement("mark");
-    mark.textContent = matched;
+    mark.textContent = fullText.slice(idx, idx + quote.length);
     els.drawerExcerpt.appendChild(mark);
-    els.drawerExcerpt.appendChild(document.createTextNode(after));
+    els.drawerExcerpt.appendChild(document.createTextNode(fullText.slice(idx + quote.length)));
   } else {
     els.drawerExcerpt.textContent = fullText;
   }
@@ -376,19 +477,26 @@ async function applyReshape(categoryKey, insightId, userChallenge) {
 
   const original = list[idx];
   const previousText = original.insight;
-  setBusy(true, "Reshaping conclusion with your context...");
+  const nextHistory = [
+    ...(original.history || []),
+    { insight: previousText, updatedAt: new Date().toLocaleTimeString() },
+  ];
 
+  setBusy(true, "Revising conclusion with your context...");
   try {
     let updated;
     try {
-      updated = await reshapeInsight(getApiKey(), state.sources, original, userChallenge);
+      const factsSummary = state.facts ? summarizeFactsForPrompt(state.facts) : {};
+      const res = await reshapeInsight(getApiKey(), state.sources, original, userChallenge, factsSummary);
+      updated = res.result;
+      setModelStatus(res.modelUsed, res.usedFallback);
       setDemoMode(false);
     } catch (err) {
       if (!(err instanceof ApiUnavailableError)) throw err;
       setDemoMode(true);
       updated = {
         title: original.title,
-        insight: `${original.insight} [Reshaped with your context: "${userChallenge}"]`,
+        insight: `${original.insight} [Revised with your context: "${userChallenge}"]`,
         confidence: original.confidence,
         evidence: [
           ...(original.evidence || []),
@@ -404,12 +512,11 @@ async function applyReshape(categoryKey, insightId, userChallenge) {
       id: original.id,
       reshapedByUser: true,
       previousInsight: previousText,
+      history: nextHistory,
     };
 
     const revalidated = validateAnalysis(state.analysis, state.sources);
     state.analysis = revalidated.validatedAnalysis;
-    state.verifiedCitations = revalidated.verifiedCitations;
-    state.totalCitations = revalidated.totalCitations;
     state.planDirty = true;
     state.storyDirty = true;
 
@@ -420,7 +527,7 @@ async function applyReshape(categoryKey, insightId, userChallenge) {
     logItem.className = "small muted";
     logItem.textContent = `Updated "${list[idx].title}": ${updated.changeNote || "Refined with your feedback."}`;
     els.reshapeLog.prepend(logItem);
-    showBanner("Conclusion reshaped! Plan and Story marked for refresh.", "success");
+    showBanner("Conclusion revised! Plan and Story marked stale for regeneration.", "success");
   } catch (err) {
     showBanner(err.message, "error");
   } finally {
@@ -451,17 +558,33 @@ function createInsightCard(item, categoryKey) {
   const conf = document.createElement("span");
   const level = ["high", "medium", "thin"].includes(item.confidence) ? item.confidence : "medium";
   conf.className = `badge ${level}`;
-  conf.textContent = level === "thin" ? "Thin evidence" : `${level} confidence`;
+  conf.textContent = level === "thin" ? "Tentative" : `${level} confidence`;
   badges.appendChild(conf);
 
   top.append(h4, badges);
+
+  if (item.factsNumber) {
+    const factsChip = document.createElement("span");
+    factsChip.className = "facts-chip";
+    factsChip.textContent = `Facts: ${item.factsNumber}`;
+    card.append(top, factsChip);
+  } else {
+    card.append(top);
+  }
 
   const body = document.createElement("p");
   body.className = "small";
   body.style.margin = "0";
   body.textContent = item.insight || "";
+  card.appendChild(body);
 
-  card.append(top, body);
+  if (item.missingToResolve && level === "thin") {
+    const resolveP = document.createElement("p");
+    resolveP.className = "muted small";
+    resolveP.style.margin = "0";
+    resolveP.textContent = `To resolve gap: ${item.missingToResolve}`;
+    card.appendChild(resolveP);
+  }
 
   if (item.reshapedByUser && item.previousInsight) {
     const diffBox = document.createElement("div");
@@ -475,13 +598,28 @@ function createInsightCard(item, categoryKey) {
     card.appendChild(diffBox);
   }
 
+  if (Array.isArray(item.history) && item.history.length > 0) {
+    const details = document.createElement("details");
+    details.className = "history-details";
+    const summary = document.createElement("summary");
+    summary.textContent = `Previous versions (${item.history.length})`;
+    details.appendChild(summary);
+    for (const h of item.history) {
+      const p = document.createElement("p");
+      p.className = "small muted";
+      p.textContent = `[${h.updatedAt}] ${h.insight}`;
+      details.appendChild(p);
+    }
+    card.appendChild(details);
+  }
+
   if (Array.isArray(item.evidence) && item.evidence.length > 0) {
     for (const ev of item.evidence) {
       const evBtn = document.createElement("button");
       evBtn.type = "button";
       evBtn.className = `citation-chip${ev.verified ? "" : " unverified"}`;
       const header = document.createElement("strong");
-      header.textContent = `${ev.source || "Source"} (${ev.verified ? "verified" : "unverified"})`;
+      header.textContent = `Open evidence · ${ev.source || "Source"}${ev.date ? ` (${ev.date})` : ""}`;
       const quote = document.createElement("span");
       quote.textContent = ev.quote || "";
       evBtn.append(header, quote);
@@ -490,11 +628,25 @@ function createInsightCard(item, categoryKey) {
     }
   }
 
-  // Inline Challenge / Reshape control
+  const actionRow = document.createElement("div");
+  actionRow.className = "row-gap";
+
   const inlineToggle = document.createElement("button");
   inlineToggle.type = "button";
   inlineToggle.className = "btn btn-ghost btn-sm";
-  inlineToggle.textContent = "Challenge / Reshape";
+  inlineToggle.textContent = "Challenge";
+
+  const askBtn = document.createElement("button");
+  askBtn.type = "button";
+  askBtn.className = "btn btn-ghost btn-sm";
+  askBtn.textContent = "Ask about this";
+  askBtn.addEventListener("click", () => {
+    switchStep("explore");
+    els.chatInput.value = `Tell me more about "${item.title}" using exact numbers and dates.`;
+    els.chatInput.focus();
+  });
+
+  actionRow.append(inlineToggle, askBtn);
 
   const inlineForm = document.createElement("form");
   inlineForm.className = "inline-reshape-form hidden";
@@ -509,7 +661,7 @@ function createInsightCard(item, categoryKey) {
   const submitBtn = document.createElement("button");
   submitBtn.type = "submit";
   submitBtn.className = "btn btn-secondary btn-sm";
-  submitBtn.textContent = "Apply Reshape";
+  submitBtn.textContent = "Apply Revision";
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
   cancelBtn.className = "btn btn-ghost btn-sm";
@@ -531,7 +683,7 @@ function createInsightCard(item, categoryKey) {
     await applyReshape(categoryKey, item.id, note);
   });
 
-  card.append(inlineToggle, inlineForm);
+  card.append(actionRow, inlineForm);
   return card;
 }
 
@@ -576,7 +728,8 @@ function populateReshapeOptions() {
 }
 
 function renderAnalysis() {
-  renderCoverage();
+  renderFactsAndCoverage();
+  renderStarterQuestions();
 
   if (!state.analysis) {
     els.insightsEmpty.classList.remove("hidden");
@@ -588,9 +741,11 @@ function renderAnalysis() {
   els.insightsEmpty.classList.add("hidden");
   els.insightsContent.classList.remove("hidden");
 
-  els.citationVerifyBadge.textContent = `${state.verifiedCitations} of ${state.totalCitations} citations verified`;
-  els.citationVerifyBadge.classList.remove("hidden");
-  els.citationVerifyBadge.classList.toggle("ready", state.verifiedCitations === state.totalCitations && state.totalCitations > 0);
+  if (state.quoteStats) {
+    els.citationVerifyBadge.textContent = `${state.quoteStats.verifiedCount}/${state.quoteStats.totalCount} quotes verified`;
+    els.citationVerifyBadge.classList.remove("hidden");
+    els.citationVerifyBadge.classList.toggle("ready", state.quoteStats.verifiedCount > 0);
+  }
 
   els.overallSummary.textContent = state.analysis.overallSummary || "";
 
@@ -619,7 +774,7 @@ function renderChat() {
   if (state.chatHistory.length === 0) {
     const hint = document.createElement("p");
     hint.className = "muted small";
-    hint.textContent = "Ask anything about your year—e.g. \"Which months drained me most, and why?\"";
+    hint.textContent = "Ask anything about your year—click a starter question above or type your own.";
     els.chatHistory.appendChild(hint);
     return;
   }
@@ -632,15 +787,6 @@ function renderChat() {
   els.chatHistory.scrollTop = els.chatHistory.scrollHeight;
 }
 
-function fillList(ul, items) {
-  ul.replaceChildren();
-  for (const item of items || []) {
-    const li = document.createElement("li");
-    li.textContent = item;
-    ul.appendChild(li);
-  }
-}
-
 function renderPlan() {
   updateDirtyBanners();
   if (!state.plan) {
@@ -651,11 +797,35 @@ function renderPlan() {
   els.planEmpty.classList.add("hidden");
   els.planContent.classList.remove("hidden");
   els.planTheme.textContent = state.plan.theme || "";
-  fillList(els.planKeep, state.plan.keep);
-  fillList(els.planStop, state.plan.stop);
-  fillList(els.planStart, state.plan.start);
-  fillList(els.planGuardrails, state.plan.guardrails);
-  fillList(els.planQ1, state.plan.q1Milestones);
+
+  els.planGoalsGrid.replaceChildren();
+  const goals = Array.isArray(state.plan.goals) ? state.plan.goals : [];
+  for (const g of goals) {
+    const card = document.createElement("article");
+    card.className = "card goal-card";
+
+    const h3 = document.createElement("h3");
+    h3.textContent = g.goal || "Goal";
+    card.appendChild(h3);
+
+    const rows = [
+      ["Justified by", g.justifyingFinding],
+      ["Next 2 weeks", g.twoWeekStep],
+      ["Quarterly milestone", g.quarterlyMilestone],
+      ["Capacity check", g.capacityCheck],
+      ["Risk & mitigation", `${g.risk || ""} → ${g.mitigation || ""}`],
+    ];
+    for (const [label, val] of rows) {
+      if (!val) continue;
+      const p = document.createElement("p");
+      p.className = "goal-meta";
+      const strong = document.createElement("strong");
+      strong.textContent = `${label}: `;
+      p.append(strong, document.createTextNode(val));
+      card.appendChild(p);
+    }
+    els.planGoalsGrid.appendChild(card);
+  }
 }
 
 async function runAnalysis() {
@@ -663,19 +833,29 @@ async function runAnalysis() {
     showBanner("Add at least one source first.", "error");
     return;
   }
-  state.coverage = computeCoverage(state.sources);
-  setBusy(true, "Analyzing your year and verifying citations...");
+  setPipelineStage(1);
+  state.facts = buildFactsTable(state.sources);
+  state.facts.summaryForPrompt = summarizeFactsForPrompt(state.facts);
+  state.selectedMonthIdx = null;
+  els.monthRecordsPanel.classList.add("hidden");
 
+  setBusy(true, "Running 3-stage verified analysis...");
   try {
     let rawAnalysis;
+    let quoteStats = null;
     let fallbackReason = "";
+
     try {
-      rawAnalysis = await analyzeYear(getApiKey(), state.sources, state.coverage);
+      const pipelineRes = await runVerifiedPipeline(getApiKey(), state.facts, setPipelineStage);
+      rawAnalysis = pipelineRes.analysis;
+      quoteStats = pipelineRes.quoteStats;
+      setModelStatus(pipelineRes.modelUsed, pipelineRes.usedFallback);
       setDemoMode(false);
     } catch (err) {
       if (!(err instanceof ApiUnavailableError)) throw err;
       fallbackReason = err.message;
       setDemoMode(true);
+      setModelStatus(null, false);
       const sampleKey = detectSampleKey(state.sources);
       rawAnalysis = sampleKey
         ? structuredClone(DEMO_RESULTS[sampleKey].analysis)
@@ -687,8 +867,7 @@ async function runAnalysis() {
       state.sources
     );
     state.analysis = validatedAnalysis;
-    state.verifiedCitations = verifiedCitations;
-    state.totalCitations = totalCitations;
+    state.quoteStats = quoteStats || { verifiedCount: verifiedCitations, totalCount: totalCitations };
     state.planDirty = Boolean(state.plan);
     state.storyDirty = Boolean(state.storyMarkdown);
 
@@ -697,13 +876,14 @@ async function runAnalysis() {
     showBanner(
       state.demoMode
         ? `Demo Mode active (${fallbackReason || "API unavailable"}): showing pre-computed verified example.`
-        : `Analysis complete · ${verifiedCitations} of ${totalCitations} citations verified.`,
+        : `Analysis complete · ${state.quoteStats.verifiedCount}/${state.quoteStats.totalCount} quotes verified.`,
       state.demoMode ? "warning" : "success"
     );
     switchStep("insights");
   } catch (err) {
     showBanner(err.message, "error");
   } finally {
+    setPipelineStage(0);
     setBusy(false);
   }
 }
@@ -715,18 +895,22 @@ async function runChatQuestion(question) {
   }
   state.chatHistory.push({ role: "user", text: question });
   renderChat();
-  setBusy(true, "Searching your year's evidence...");
+  setBusy(true, "Searching your Facts Table and sources...");
 
   try {
     let answer;
     try {
-      answer = await askYearQuestion(
+      const factsSummary = state.facts ? summarizeFactsForPrompt(state.facts) : {};
+      const res = await askYearQuestion(
         getApiKey(),
         state.sources,
         state.analysis,
+        factsSummary,
         state.chatHistory,
         question
       );
+      answer = res.result;
+      setModelStatus(res.modelUsed, res.usedFallback);
       setDemoMode(false);
     } catch (err) {
       if (!(err instanceof ApiUnavailableError)) throw err;
@@ -755,7 +939,7 @@ async function runChatQuestion(question) {
 async function runReshapeFromForm(e) {
   e.preventDefault();
   if (!state.analysis) {
-    showBanner("Run the initial analysis first before reshaping an insight.", "error");
+    showBanner("Run the initial analysis first before challenging an insight.", "error");
     return;
   }
   const selected = els.reshapeSelect.value;
@@ -774,10 +958,13 @@ async function runPlan() {
     showBanner("Please run Step 2 analysis before generating your Year-Ahead Plan.", "error");
     return;
   }
-  setBusy(true, "Building your realistic Year-Ahead Plan...");
+  setBusy(true, "Building your Year-Ahead Plan...");
   try {
     try {
-      state.plan = await generateYearPlan(getApiKey(), state.analysis);
+      const factsSummary = state.facts ? summarizeFactsForPrompt(state.facts) : {};
+      const res = await generateYearPlan(getApiKey(), state.analysis, factsSummary);
+      state.plan = res.result;
+      setModelStatus(res.modelUsed, res.usedFallback);
       setDemoMode(false);
     } catch (err) {
       if (!(err instanceof ApiUnavailableError)) throw err;
@@ -786,12 +973,18 @@ async function runPlan() {
       state.plan = sampleKey
         ? structuredClone(DEMO_RESULTS[sampleKey].plan)
         : {
-            theme: "Focus on Consistent Evidence Tracking",
-            keep: ["Capture regular notes across all 12 months."],
-            stop: ["Leaving multi-month gaps undocumented."],
-            start: ["Connect live Gemini API for tailored planning."],
-            guardrails: ["Review progress monthly."],
-            q1Milestones: ["Complete Q1 check-in."],
+            theme: "Close Evidence Gaps Across All 12 Months",
+            goals: [
+              {
+                goal: "Establish monthly tracking habit",
+                justifyingFinding: state.facts?.parseSummary || "Missing months in data",
+                twoWeekStep: "Set a recurring 10-minute monthly check-in.",
+                quarterlyMilestone: "Q1: 3/3 months documented.",
+                capacityCheck: "Minimal time cost (<15 min/month).",
+                risk: "Forgetting during busy weeks.",
+                mitigation: "Pair with calendar reminder.",
+              },
+            ],
           };
     }
     state.planDirty = false;
@@ -815,23 +1008,22 @@ async function runStory() {
     return;
   }
 
-  const totalExcludedItems = excludedSourcesCount + redactedInlineCount;
-  els.privacyAuditBanner.textContent = `Privacy Verified: ${totalExcludedItems} private item(s) excluded (0 bytes of private data sent to AI).`;
-  els.privacyAuditBanner.classList.remove("hidden");
-
+  renderPrivacyReport();
   setBusy(true, "Writing your privacy-safe Year-in-Review story...");
   try {
     const tone = els.storyTone.value;
     try {
-      state.storyMarkdown = await generateShareableStory(getApiKey(), publicSources, state.plan, tone);
+      const res = await generateShareableStory(getApiKey(), publicSources, state.plan, tone);
+      state.storyMarkdown = res.result;
+      setModelStatus(res.modelUsed, res.usedFallback);
       setDemoMode(false);
     } catch (err) {
       if (!(err instanceof ApiUnavailableError)) throw err;
       setDemoMode(true);
       const sampleKey = detectSampleKey(state.sources);
       state.storyMarkdown = sampleKey
-        ? DEMO_RESULTS[sampleKey].stories[tone] || DEMO_RESULTS[sampleKey].stories.candid
-        : `# Year in Review\n\nDemo Mode preview generated from ${publicSources.length} public source(s). Private items were strictly excluded.`;
+        ? DEMO_RESULTS[sampleKey].stories[tone] || DEMO_RESULTS[sampleKey].stories.personal
+        : `# Year in Review\n\nDemo Mode preview generated from ${publicSources.length} public source(s). ${excludedSourcesCount + redactedInlineCount} private item(s) were strictly excluded.`;
     }
     state.storyDirty = false;
     updateDirtyBanners();
@@ -854,8 +1046,10 @@ function loadSample(sampleKey) {
       ...item,
     })
   );
-  state.coverage = computeCoverage(state.sources);
+  state.facts = buildFactsTable(state.sources);
+  state.facts.summaryForPrompt = summarizeFactsForPrompt(state.facts);
   state.analysis = null;
+  state.quoteStats = null;
   state.plan = null;
   state.storyMarkdown = "";
   state.chatHistory = [];
@@ -986,17 +1180,19 @@ function init() {
   els.loadSampleTeam.addEventListener("click", () => loadSample("team"));
   els.clearSourcesBtn.addEventListener("click", () => {
     state.sources = [];
-    state.coverage = null;
+    state.facts = null;
     renderSources();
     renderAnalysis();
   });
 
+  els.closeMonthRecords.addEventListener("click", () => {
+    state.selectedMonthIdx = null;
+    els.monthRecordsPanel.classList.add("hidden");
+    renderFactsAndCoverage();
+  });
+
   els.analyzeBtn.addEventListener("click", runAnalysis);
   els.reanalyzeBtn.addEventListener("click", runAnalysis);
-
-  document.querySelectorAll(".chip").forEach((chip) => {
-    chip.addEventListener("click", () => runChatQuestion(chip.dataset.prompt));
-  });
 
   els.chatForm.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1017,6 +1213,16 @@ function init() {
     await navigator.clipboard.writeText(state.storyMarkdown);
     showBanner("Copied story Markdown to clipboard.", "success");
   });
+  els.exportStoryBtn.addEventListener("click", () => {
+    if (!state.storyMarkdown) return;
+    const blob = new Blob([state.storyMarkdown], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "year-in-review-story.md";
+    a.click();
+    URL.revokeObjectURL(url);
+  });
   els.printStoryBtn.addEventListener("click", () => window.print());
 
   els.drawerCloseBtn.addEventListener("click", closeEvidenceDrawer);
@@ -1024,6 +1230,7 @@ function init() {
 
   setupKeyboardNav();
   renderSources();
+  renderStarterQuestions();
   renderChat();
 }
 

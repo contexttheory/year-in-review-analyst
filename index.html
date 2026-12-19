@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="GenAI-powered Year-in-Review Analyst: uncover evidence-backed patterns, turning points, and blind spots, challenge conclusions, and generate a privacy-safe story and realistic plan." />
-  <title>Year-in-Review Analyst — Honest GenAI Reflection</title>
+  <meta name="description" content="GenAI-powered Year-in-Review Analyst: 3-stage verified pipeline with deterministic Facts Table, quote verification, conclusion reshaping, realistic plan, and privacy-audited story." />
+  <title>Year-in-Review Analyst — Verified 3-Stage Reflection</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -16,11 +16,13 @@
         <span class="brand-mark" aria-hidden="true">◈</span>
         <div>
           <h1 class="brand-title">Year-in-Review Analyst</h1>
-          <p class="brand-subtitle">Honest, evidence-tied reflection</p>
+          <p class="brand-subtitle">Verified 3-stage reflection · Facts Table → Quote Check → Synthesis</p>
         </div>
       </div>
 
       <div class="header-controls">
+        <span id="model-status-pill" class="status-pill hidden" aria-live="polite"></span>
+
         <div id="mode-indicator" class="mode-badge hidden" role="status" aria-live="polite">
           <span id="mode-badge-text">Demo mode: pre-computed example</span>
           <button type="button" id="switch-live-btn" class="btn btn-ghost btn-xs">Try Live Mode</button>
@@ -53,7 +55,7 @@
           <span class="step-num">1</span> Data &amp; Privacy
         </button>
         <button type="button" class="nav-step" data-step="insights" role="tab" aria-selected="false">
-          <span class="step-num">2</span> Insights
+          <span class="step-num">2</span> Coverage &amp; Insights
         </button>
         <button type="button" class="nav-step" data-step="explore" role="tab" aria-selected="false">
           <span class="step-num">3</span> Ask &amp; Challenge
@@ -71,6 +73,15 @@
   <main id="main-content" class="container main-layout" tabindex="-1">
     <div id="global-banner" class="banner hidden" role="status" aria-live="polite"></div>
 
+    <!-- Live 3-Stage Analysis Progress Indicator -->
+    <div id="pipeline-progress" class="card pipeline-progress hidden" role="status" aria-live="polite">
+      <div class="pipeline-steps">
+        <span class="p-step" data-stage="1">1. Computing Facts Table</span>
+        <span class="p-step" data-stage="2">2. Extracting &amp; verifying verbatim quotes</span>
+        <span class="p-step" data-stage="3">3. Synthesizing grounded insights</span>
+      </div>
+    </div>
+
     <!-- STEP 1: DATA & PRIVACY -->
     <section id="panel-ingest" class="panel active" aria-labelledby="heading-ingest">
       <div class="panel-header">
@@ -78,7 +89,7 @@
           <h2 id="heading-ingest">1. Data &amp; Privacy</h2>
           <p class="muted">
             Bring journal notes, calendar exports (<code>.ics</code>), expense/activity CSVs, project logs, or retrospectives.
-            Mark any sensitive source <strong>Private</strong> to exclude it from your shareable story.
+            Mark sensitive sources <strong>Private</strong> or use <code>#private</code> / <code>[PRIVATE]...[/PRIVATE]</code>.
           </p>
         </div>
         <div class="sample-actions">
@@ -145,12 +156,12 @@
       </div>
     </section>
 
-    <!-- STEP 2: INSIGHTS & EVIDENCE -->
+    <!-- STEP 2: COVERAGE, FACTS & INSIGHTS -->
     <section id="panel-insights" class="panel hidden" aria-labelledby="heading-insights">
       <div class="panel-header">
         <div>
-          <h2 id="heading-insights">2. Insights &amp; Evidence</h2>
-          <p class="muted">Every pattern, turning point, and blind spot is tied to verifiable source excerpts—or an explicit admission when evidence is thin.</p>
+          <h2 id="heading-insights">2. Coverage, Facts &amp; Insights</h2>
+          <p class="muted">Deterministic Facts Table first, followed by quote-verified Patterns, Turning Points, and Blind Spots.</p>
         </div>
         <div class="row-gap">
           <span id="citation-verify-badge" class="status-pill hidden" aria-live="polite"></span>
@@ -159,29 +170,35 @@
         </div>
       </div>
 
-      <!-- Deterministic Jan-Dec Coverage Strip -->
+      <!-- Stage A: Coverage & Facts View -->
       <div id="coverage-card" class="card coverage-card hidden">
         <div class="row-between">
-          <h3>Jan–Dec Evidence Coverage</h3>
-          <span id="coverage-summary-text" class="muted small"></span>
+          <div>
+            <h3>Stage A — Jan–Dec Evidence Heatmap &amp; Load</h3>
+            <p id="parse-summary-banner" class="muted small" style="margin:0;"></p>
+          </div>
+          <span class="muted small">Click any month to inspect raw records</span>
         </div>
-        <div id="coverage-strip" class="coverage-strip" aria-hidden="true"></div>
+        <div id="coverage-strip" class="coverage-strip" role="group" aria-label="Monthly evidence heatmap"></div>
+        <div id="month-records-panel" class="month-records-panel hidden">
+          <div class="row-between">
+            <strong id="month-records-title">Month Records</strong>
+            <button type="button" id="close-month-records" class="btn btn-ghost btn-xs">Close</button>
+          </div>
+          <ul id="month-records-list" class="clean-list small"></ul>
+        </div>
+        <div id="facts-signals-row" class="facts-signals-row"></div>
         <table class="sr-only" aria-label="Monthly evidence coverage counts">
           <thead>
             <tr>
               <th>Month</th>
-              <th>Dated Entries</th>
-              <th>Status</th>
+              <th>Entries</th>
+              <th>Words</th>
+              <th>Expenses</th>
             </tr>
           </thead>
           <tbody id="coverage-table-body"></tbody>
         </table>
-      </div>
-
-      <div id="insights-skeleton" class="card skeleton-card hidden" aria-hidden="true">
-        <div class="skeleton-line wide"></div>
-        <div class="skeleton-line"></div>
-        <div class="skeleton-line short"></div>
       </div>
 
       <div id="insights-empty" class="card empty-state">
@@ -191,11 +208,11 @@
       <div id="insights-content" class="hidden stack-lg">
         <div class="summary-grid">
           <div class="card metric-card">
-            <span class="metric-label">Overall Assessment</span>
+            <span class="metric-label">Grounded Synthesis</span>
             <p id="overall-summary" class="metric-text"></p>
           </div>
           <div class="card metric-card warning-tint">
-            <span class="metric-label">Honest Evidence Gaps (Where Data Is Thin)</span>
+            <span class="metric-label">Honest Evidence Gaps (Missing Months / Files)</span>
             <ul id="evidence-gaps-list" class="clean-list"></ul>
           </div>
         </div>
@@ -222,18 +239,14 @@
       <div class="panel-header">
         <div>
           <h2 id="heading-explore">3. Ask &amp; Challenge</h2>
-          <p class="muted">Ask anything about your year or reshape any conclusion. Changes carry directly into your Plan and Story.</p>
+          <p class="muted">Interrogate your Facts Table or challenge any conclusion. Revising an insight marks Plan &amp; Story stale.</p>
         </div>
         <button type="button" class="btn btn-primary nav-jump" data-step="plan">Year-Ahead Plan →</button>
       </div>
 
       <div class="explore-grid">
         <div class="card chat-card">
-          <div class="quick-prompts" aria-label="Suggested questions">
-            <button type="button" class="chip" data-prompt="Which months drained me most, and why?">Which months drained me most, and why?</button>
-            <button type="button" class="chip" data-prompt="Where did my actual time or money diverge from my stated priorities?">Time vs. priorities mismatch?</button>
-            <button type="button" class="chip" data-prompt="What am I rationalizing or avoiding in my blind spots?">Challenge my blind spots</button>
-          </div>
+          <div id="quick-prompts" class="quick-prompts" aria-label="Data-specific starter questions"></div>
 
           <div id="chat-history" class="chat-history" aria-live="polite"></div>
 
@@ -250,8 +263,8 @@
         </div>
 
         <div class="card reshape-card">
-          <h3>Reshape a Conclusion</h3>
-          <p class="muted small">You can also challenge any insight inline on Step 2 cards.</p>
+          <h3>Challenge a Conclusion</h3>
+          <p class="muted small">You can also click <strong>Challenge</strong> directly on any Step 2 card.</p>
           <form id="reshape-form" class="stack">
             <div class="field">
               <label for="reshape-select">Insight to Challenge</label>
@@ -263,7 +276,7 @@
               <label for="reshape-note">Your Counter-Perspective / Context</label>
               <textarea id="reshape-note" rows="4" placeholder="e.g., March wasn't work burnout—I was moving apartments, so the dip was intentional."></textarea>
             </div>
-            <button type="submit" id="reshape-btn" class="btn btn-secondary">Reshape Conclusion</button>
+            <button type="submit" id="reshape-btn" class="btn btn-secondary">Revise Conclusion</button>
           </form>
           <div id="reshape-log" class="reshape-log"></div>
         </div>
@@ -275,7 +288,7 @@
       <div class="panel-header">
         <div>
           <h2 id="heading-plan">4. Year-Ahead Plan</h2>
-          <p class="muted">Grounded in your refined insights, energy patterns, and blind spots.</p>
+          <p class="muted">3–5 concrete goals justified by your findings, with capacity checks against your busiest months.</p>
         </div>
         <div class="row-gap">
           <button type="button" id="generate-plan-btn" class="btn btn-primary">Generate / Refresh Plan</button>
@@ -284,8 +297,8 @@
       </div>
 
       <div id="plan-dirty-banner" class="banner warning hidden" role="status" aria-live="polite">
-        <span>Insights changed since this plan was generated.</span>
-        <button type="button" id="plan-dirty-refresh" class="btn btn-secondary btn-sm">Refresh Plan</button>
+        <span>Stale — Regenerate: insights were revised since this plan was generated.</span>
+        <button type="button" id="plan-dirty-refresh" class="btn btn-secondary btn-sm">Regenerate Plan</button>
       </div>
 
       <div id="plan-empty" class="card empty-state">
@@ -297,30 +310,7 @@
           <span class="metric-label">North-Star Theme</span>
           <p id="plan-theme" class="plan-theme"></p>
         </div>
-
-        <div class="plan-grid">
-          <div class="card">
-            <h3>Keep Doing</h3>
-            <ul id="plan-keep" class="clean-list"></ul>
-          </div>
-          <div class="card">
-            <h3>Stop / Reduce</h3>
-            <ul id="plan-stop" class="clean-list"></ul>
-          </div>
-          <div class="card">
-            <h3>Start / Experiment</h3>
-            <ul id="plan-start" class="clean-list"></ul>
-          </div>
-          <div class="card">
-            <h3>Guardrails for Blind Spots</h3>
-            <ul id="plan-guardrails" class="clean-list"></ul>
-          </div>
-        </div>
-
-        <div class="card">
-          <h3>90-Day Realistic First Quarter</h3>
-          <ol id="plan-q1" class="clean-list"></ol>
-        </div>
+        <div id="plan-goals-grid" class="plan-goals-grid"></div>
       </div>
     </section>
 
@@ -329,21 +319,21 @@
       <div class="panel-header">
         <div>
           <h2 id="heading-story">5. Shareable Story</h2>
-          <p class="muted">A clean narrative for friends, mentors, or your team—with all Private items strictly excluded.</p>
+          <p class="muted">Privacy-audited narrative with all Private files and tagged items deterministically removed.</p>
         </div>
         <div class="row-gap">
           <select id="story-tone" aria-label="Story tone">
-            <option value="candid">Candid &amp; Grounded</option>
-            <option value="team">Team Retrospective</option>
-            <option value="celebratory">Warm &amp; Reflective</option>
+            <option value="personal">Personal</option>
+            <option value="team">Team Update</option>
+            <option value="linkedin">LinkedIn</option>
           </select>
           <button type="button" id="generate-story-btn" class="btn btn-primary">Generate Story</button>
         </div>
       </div>
 
       <div id="story-dirty-banner" class="banner warning hidden" role="status" aria-live="polite">
-        <span>Insights changed since this story was generated.</span>
-        <button type="button" id="story-dirty-refresh" class="btn btn-secondary btn-sm">Refresh Story</button>
+        <span>Stale — Regenerate: insights were revised since this story was generated.</span>
+        <button type="button" id="story-dirty-refresh" class="btn btn-secondary btn-sm">Regenerate Story</button>
       </div>
 
       <div id="privacy-audit-banner" class="banner success hidden" role="status" aria-live="polite"></div>
@@ -354,9 +344,10 @@
 
       <div id="story-content" class="hidden card stack">
         <div class="row-between no-print">
-          <h3>Year-in-Review Story</h3>
+          <h3>Shareable Narrative</h3>
           <div class="row-gap">
             <button type="button" id="copy-story-btn" class="btn btn-secondary btn-sm">Copy Markdown</button>
+            <button type="button" id="export-story-btn" class="btn btn-secondary btn-sm">Export .md</button>
             <button type="button" id="print-story-btn" class="btn btn-secondary btn-sm">Print / Save PDF</button>
           </div>
         </div>
@@ -376,7 +367,7 @@
   >
     <div class="drawer-header">
       <div>
-        <span class="metric-label">Source Evidence</span>
+        <span class="metric-label">Verified Source Evidence</span>
         <h3 id="drawer-title">Source</h3>
       </div>
       <button type="button" id="drawer-close-btn" class="btn btn-secondary btn-sm" aria-label="Close evidence drawer">Close (Esc)</button>
@@ -387,7 +378,7 @@
 
   <footer class="site-footer" role="contentinfo">
     <div class="container row-between small muted">
-      <span>Year-in-Review Analyst · Evidence-grounded &amp; privacy-first</span>
+      <span>Year-in-Review Analyst · Verified 3-Stage Pipeline</span>
       <span>Built for PromptWars</span>
     </div>
   </footer>

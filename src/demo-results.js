@@ -117,49 +117,56 @@ export const DEMO_RESULTS = {
     },
     plan: {
       theme: "Sustainable Distribution Over Heroic Sprints",
-      keep: [
-        "Cap deep work around 40 hrs/month alongside 14+ workouts (worked in May and November).",
-        "Talk to real users before expanding scope (April turning point).",
-        "Automate repetitive onboarding steps (November energy recovery).",
-      ],
-      stop: [
-        "Multi-weekend bug crunches without cutting scope (March burnout).",
-        "Taking two concurrent freelance contracts out of short-term cash panic (October).",
-      ],
-      start: [
-        "Dedicate 2 protected hours every Tuesday to marketing/distribution instead of extra feature work.",
-        "Run a 5-minute monthly check-in during summer months so Q3 doesn't go undocumented.",
-      ],
-      guardrails: [
-        "Hard rule: never accept a second freelance contract unless workouts stayed ≥12/month for 60 days.",
-        "Set a $150/month takeout alert as an early burnout warning signal.",
-      ],
-      q1Milestones: [
-        "January: Establish 1x/week marketing cadence (4 user interviews + 4 distribution posts).",
-        "February: Maintain ≥12 workouts and ≤45 deep-work hours while growing MRR from $1,100 to $1,400.",
-        "March: Conduct Q1 energy + finance audit before taking on any new commitments.",
+      goals: [
+        {
+          goal: "Ship weekly marketing & user interviews without sacrificing recovery",
+          justifyingFinding: "Persistent Marketing Avoidance + April Scope Cut ($49/mo first customer)",
+          twoWeekStep: "Book 2 user calls and publish 1 distribution post this Tuesday.",
+          quarterlyMilestone: "Q1: 12 distribution touchpoints and $1,400 MRR.",
+          capacityCheck: "Maintain ≤45 deep-work hrs/mo (unlike March's 64h burnout).",
+          risk: "Slipping back into solitary feature building.",
+          mitigation: "Block 2h Tuesday mornings on calendar before opening IDE.",
+        },
+        {
+          goal: "Eliminate panic-driven freelance overbooking",
+          justifyingFinding: "Financial Anxiety Drives Overbooking (Oct: 2 contracts, 4 workouts, $390 takeout)",
+          twoWeekStep: "Set up a separate 2-month cash buffer sub-account.",
+          quarterlyMilestone: "Q1: Zero concurrent freelance contracts when workouts < 12/mo.",
+          capacityCheck: "Keep at least 14 workouts/mo as proved in May (16) and Nov (15).",
+          risk: "Unexpected bill triggers taking a second contract.",
+          mitigation: "48-hour cooling-off rule + $150/mo takeout alert.",
+        },
+        {
+          goal: "Close the summer documentation gap",
+          justifyingFinding: "Summer Pause (Jun–Aug had 0 CSV rows and 1 brief note)",
+          twoWeekStep: "Create a 5-minute monthly check-in calendar reminder.",
+          quarterlyMilestone: "Q2–Q3: 100% of months have ≥2 dated entries.",
+          capacityCheck: "Requires <15 minutes per month even during travel.",
+          risk: "Skipping logging during June–August travel.",
+          mitigation: "Log a single 3-bullet voice/text note on the 1st of each month.",
+        },
       ],
     },
     stories: {
-      candid: `# 2026 in Review: Learning to Trade Heroic Sprints for Steady Craft
+      personal: `# 2026 in Review: Trading Heroic Sprints for Steady Craft
 
-2026 started with late-night optimism and a classic builder trap: shipping features in isolation until March hit a wall of three straight weekends fixing auth bugs. Cutting scope in half in April and talking to five real users changed everything—unlocking my first $49/month paying customer and proving that small, user-grounded steps beat solitary marathons.
+2026 started with late-night optimism and a classic builder trap: shipping features in isolation until March hit a wall of three straight weekends fixing auth bugs (64 deep-work hours, 2 workouts, $420 takeout). Cutting scope in half in April and talking to five real users changed everything—unlocking my first $49/month paying customer.
 
-By December, the project reached $1,100 MRR. Just as important as the revenue was noticing my own patterns: whenever I protected my workouts and kept deep work steady (like in May and November), both energy and output thrived. Whenever I overbooked myself (like in October), focus scattered fast.
+By December, the project reached $1,100 MRR. Just as important as the revenue was seeing the pattern in black and white: whenever I protected workouts (14–16/mo) and kept deep work around 40 hours (May, November), energy stayed high. Whenever I overbooked freelance contracts (October), focus scattered fast.
 
 ## Highlights
-- **April Turning Point:** Cut scope in half, interviewed 5 users, and landed the first $49/mo customer.
-- **September Momentum:** Launched v2 onboarding and added 12 new paying users in two weeks.
-- **November Reset:** Automated onboarding emails and reclaimed 7.5 hours of sleep per night.
-- **Year-End Milestone:** Closed 2026 at $1,100 MRR.
+- **April:** Cut scope in half, interviewed 5 users, and landed the first $49/mo customer.
+- **September:** Launched v2 onboarding and added 12 new paying users in two weeks.
+- **November:** Automated onboarding emails and reclaimed 7.5 hours of sleep per night.
+- **December:** Closed 2026 at $1,100 MRR.
 
 ## Looking Ahead to 2027
-Next year's theme is **Sustainable Distribution Over Heroic Sprints**—keeping the steady rhythm that works while finally giving marketing the consistent weekly time it deserves.`,
-      team: `# 2026 Year-in-Review Summary
+Next year's theme is **Sustainable Distribution Over Heroic Sprints**—keeping the steady rhythm that works while giving marketing consistent weekly time.`,
+      team: `# 2026 Year-in-Review Update
 
-This year was defined by learning how scope discipline and user feedback directly drive sustainable progress. After an overextended Q1 crunch in March, cutting scope in April and speaking with five users led to our first $49/month customer and a clear inflection point.
+This year proved that scope discipline and user feedback directly drive sustainable progress. After an overextended March crunch (64 deep-work hours, 3/10 energy), cutting scope in April and speaking with five users led to our first $49/month customer.
 
-Following a quiet summer pause, September's v2 onboarding launch brought 12 new paying users in two weeks, and November's onboarding automation stabilized weekly execution—ending the year at $1,100 MRR.
+September's v2 onboarding launch brought 12 new paying users in two weeks, and November's onboarding automation stabilized weekly execution—ending the year at $1,100 MRR.
 
 ## Key Milestones
 - First paying customer ($49/mo) in April after 5 user interviews.
@@ -167,17 +174,15 @@ Following a quiet summer pause, September's v2 onboarding launch brought 12 new 
 - $1,100 MRR by December 10.
 
 ## Focus for 2027
-Prioritize consistent distribution and protected weekly focus without sacrificing recovery.`,
-      celebratory: `# 2026: Small Steps, Real Users, and $1,100 MRR
+Prioritize weekly distribution and protected focus without overbooking capacity.`,
+      linkedin: `2026 taught me a simple math equation: 64 deep-work hours + 2 workouts = burnout. 40 deep-work hours + 15 workouts = $1,100 MRR.
 
-What a year of honest lessons and real momentum! From the first $49/mo customer in April to 12 new users in September and $1,100 MRR in December, 2026 proved that steady, user-centered progress wins.
+In March, I spent 3 weekends straight fixing auth bugs in isolation. Energy hit 3/10.
+In April, I cut scope in half and talked to 5 real users. Result: first $49/mo paying customer.
+In September, v2 onboarding brought 12 new paying users in 2 weeks.
+By December: $1,100 MRR.
 
-## Moments to Celebrate
-- **April:** Stepping out of isolation to talk to 5 users—and earning the very first customer.
-- **May & November:** Reclaiming consistent workouts, accountability, and 7.5h sleep.
-- **September:** Launching v2 onboarding to 12 new paying users in two weeks.
-
-Here's to carrying that calm, sustainable energy into 2027!`,
+My 2027 rule: protect the weekly rhythm, skip the heroic sprints, and ship distribution every Tuesday.`,
     },
   },
   team: {
@@ -250,49 +255,52 @@ Here's to carrying that calm, sustainable energy into 2027!`,
     },
     plan: {
       theme: "Focused Execution with Docs-First Launches",
-      keep: [
-        "2-epic WIP limit and 2-week cooldowns (eliminated outages in Q2).",
-        "No-Meeting Wednesdays for protected maker time.",
-      ],
-      stop: [
-        "Shipping user-facing betas while documentation is still pending.",
-        "Skipping formal retrospectives during busy onboarding quarters.",
-      ],
-      start: [
-        "Add a mandatory 'Docs Updated' gate to every beta launch checklist.",
-        "Create a lightweight 30-minute onboarding retro template for new hires.",
-      ],
-      guardrails: [
-        "Pause new feature starts if support ticket volume rises >15% week-over-week.",
-      ],
-      q1Milestones: [
-        "January: Refresh AI search docs and bring support tickets back to baseline.",
-        "February: Document new-engineer onboarding playbook based on Q3 lessons.",
-        "March: Complete Q1 retro with 100% attendance and 0 unplanned WIP additions.",
+      goals: [
+        {
+          goal: "Keep 2-epic WIP limit and 2-week cooldowns across all quarters",
+          justifyingFinding: "WIP Limits Directly Eliminate Outages (Q1: 3 outages -> Q2: 0 outages, morale 8.5/10)",
+          twoWeekStep: "Audit current active epics and park anything beyond 2.",
+          quarterlyMilestone: "Q1: 0 production outages and morale ≥ 8.0/10.",
+          capacityCheck: "Protects No-Meeting Wednesdays established in May.",
+          risk: "Urgent stakeholder requests expanding WIP.",
+          mitigation: "Require swapping an active epic before adding a new one.",
+        },
+        {
+          goal: "Enforce docs-ready gate before every beta launch",
+          justifyingFinding: "Shipping Beta Features Ahead of Documentation (Q4 tickets rose 35%)",
+          twoWeekStep: "Update AI search beta docs to clear Q4 ticket backlog.",
+          quarterlyMilestone: "Q1: Bring support ticket volume back to pre-Q4 baseline.",
+          capacityCheck: "Allocate 15% of each epic's cooldown to docs.",
+          risk: "Docs treated as post-launch afterthought.",
+          mitigation: "Block feature flag >10% rollout until docs PR merges.",
+        },
+        {
+          goal: "Standardize quarterly retros even during hiring surges",
+          justifyingFinding: "Q3 Retro gap (0 formal retro notes during onboarding of 2 engineers)",
+          twoWeekStep: "Schedule 30-min Q1 retro on team calendar now.",
+          quarterlyMilestone: "Q1–Q4: 4/4 formal retros logged.",
+          capacityCheck: "Lightweight 30-min async + live format.",
+          risk: "Skipping retro when onboarding new hires.",
+          mitigation: "Pair new hires with retro facilitator.",
+        },
       ],
     },
     stories: {
-      candid: `# 2026 Team Year in Review: Focus Beats Volume
+      personal: `# 2026 Team Year in Review: Focus Beats Volume
 
-In Q1, we learned the hard way that shipping 14 features across too many parallel priorities came at the cost of three production outages and 6/10 morale. Our February scope reset—cutting four stalled initiatives—set the stage for a decisive Q2 shift: a strict 2-epic WIP limit, two-week cooldowns, and No-Meeting Wednesdays.
+In Q1, shipping 14 features across too many parallel priorities led to 3 production outages and 6/10 morale. Our February scope reset—cutting 4 stalled initiatives—set up Q2's shift: a 2-epic WIP limit, 2-week cooldowns, and No-Meeting Wednesdays. Outages dropped to 0 and morale rose to 8.5/10.
 
-The result was immediate: zero outages in Q2 and morale climbing to 8.5/10. In Q4, launching our AI search beta to 40% of users reminded us of our next growth edge—keeping documentation in lockstep with product launches so support isn't left catching up.
+In Q4, shipping AI search beta to 40% of users drove a 35% spike in support tickets because docs lagged behind—giving us a clear 2027 focus on docs-first launches.`,
+      team: `# 2026 Engineering & Product Update
 
-## Highlights
-- **Zero Outages in Q2** after adopting WIP limits and cooldowns.
-- **No-Meeting Wednesdays** launched in May to protect deep engineering work.
-- **AI Search Beta** shipped to 40% of users in Q4.
+Moving from 3 outages in Q1 to 0 outages in Q2 proved that limiting WIP to 2 epics and protecting No-Meeting Wednesdays directly improves reliability and morale (6/10 → 8.5/10).
 
-## Looking Ahead
-In 2027, we're keeping our WIP discipline while making docs-first launches our standard.`,
-      team: `# 2026 Engineering & Product Retrospective
+In Q4, we shipped AI search beta to 40% of users and prioritized docs-first launch gates for Q1 2027.`,
+      linkedin: `In Q1 2026, our team shipped 14 features—and had 3 production outages (morale: 6/10).
+In Q2, we cut WIP to 2 epics, added 2-week cooldowns, and launched No-Meeting Wednesdays.
+Result: 0 outages and 8.5/10 morale.
 
-2026 was a year of operational maturation. Moving from 3 outages in Q1 to 0 outages in Q2 proved that limiting WIP to 2 epics and protecting maker time directly improves both reliability and team morale (6/10 → 8.5/10).
-
-In Q4, we shipped AI search beta to 40% of users and identified documentation readiness as our top operational priority for Q1 2027.`,
-      celebratory: `# Celebrating 2026: From Overload to 0 Outages
-
-We turned a stressful Q1 into an inspiring Q2 turnaround—cutting outages to zero, lifting morale to 8.5/10, protecting No-Meeting Wednesdays, and launching AI search beta to 40% of users in Q4. Proud of how this team learned and adapted together!`,
+Focus beats volume every time.`,
     },
   },
 };

@@ -4,12 +4,8 @@
  * limiting and Origin checks, and never echoes or logs API keys.
  */
 
-const GEMINI_MODELS = [
-  "gemini-3.8-flash",
-  "gemini-3.5-flash-lite",
-  "gemini-2.5-flash",
-  "gemini-2.0-flash",
-];
+import { MODEL_CHAIN, PER_MODEL_TIMEOUT_MS } from "../src/config.js";
+
 const getGeminiEndpoint = (model) => {
   const cleanModel = String(model).replace(/^models\//, "");
   return `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent`;
@@ -19,7 +15,7 @@ const MAX_OUTPUT_TOKENS_CAP = 4096;
 const DEFAULT_OUTPUT_TOKENS = 2048;
 const RATE_LIMIT_MAX = 20;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
-const UPSTREAM_TIMEOUT_MS = 12_000;
+const UPSTREAM_TIMEOUT_MS = PER_MODEL_TIMEOUT_MS;
 
 const ALLOWED_TOP_KEYS = new Set(["contents", "systemInstruction", "generationConfig"]);
 const ALLOWED_GEN_KEYS = new Set(["temperature", "maxOutputTokens", "responseMimeType"]);
@@ -242,8 +238,13 @@ export default async function handler(req, res) {
   try {
     let upstream = null;
     let lastAbort = false;
+    let modelUsed = MODEL_CHAIN[0];
+    let usedFallback = false;
 
-    for (const model of GEMINI_MODELS) {
+    for (let i = 0; i < MODEL_CHAIN.length; i += 1) {
+      const model = MODEL_CHAIN[i];
+      modelUsed = model;
+      usedFallback = i > 0;
       const attemptController = new AbortController();
       const attemptTimeout = setTimeout(() => attemptController.abort(), UPSTREAM_TIMEOUT_MS);
       lastAbort = false;
@@ -299,7 +300,7 @@ export default async function handler(req, res) {
     }
 
     const data = await upstream.json();
-    return sendJson(res, 200, data);
+    return sendJson(res, 200, { ...data, modelUsed, usedFallback });
   } catch (err) {
     if (err?.name === "AbortError") {
       return sendJson(res, 504, { error: "Upstream AI request timed out." });
